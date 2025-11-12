@@ -433,17 +433,8 @@ class UserStatsHTMLGenerator:
             </div>
         </div>
 
-        <div id="userHeader" class="user-header">
-            <h2 id="userName">Selecciona un usuario</h2>
-            <p class="user-info" id="userInfo">Período de análisis: {years_back + 1} años</p>
-        </div>
 
         <div class="stats-container">
-            <!-- Resumen de estadísticas -->
-            <div id="summaryStats" class="summary-stats">
-                <!-- Se llenará dinámicamente -->
-            </div>
-
             <!-- Vista Individual (YoMiMeConMigo) -->
             <div id="individualView" class="view active">
                 <div class="data-type-buttons">
@@ -716,6 +707,11 @@ class UserStatsHTMLGenerator:
                         </div>
                     </div>
                 </div>
+            </div>
+
+            <!-- Resumen de estadísticas -->
+            <div id="summaryStats" class="summary-stats">
+                <!-- Se llenará dinámicamente -->
             </div>
 
         <!-- Popup para mostrar detalles -->

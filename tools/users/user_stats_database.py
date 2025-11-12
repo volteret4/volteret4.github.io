@@ -14,7 +14,7 @@ from collections import defaultdict
 class UserStatsDatabase:
     """VersiÃ³n optimizada con soporte para filtros MBID y mejor rendimiento"""
 
-    def __init__(self, db_path='lastfm_cache.db'):
+    def __init__(self, db_path='db/lastfm_cache.db'):
         self.db_path = db_path
         self.conn = sqlite3.connect(db_path)
         self.conn.row_factory = sqlite3.Row
