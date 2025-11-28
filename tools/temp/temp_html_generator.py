@@ -72,7 +72,7 @@ class HTMLGenerator:
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Last.fm Stats - {stats.get('period_label', 'Estadísticas')}</title>
+    <title>Last.fm Stats - {stats.get('period_label', 'EstadÃ­sticas')}</title>
     <link rel="icon" type="image/png" href="images/music.png">
     <!-- Umami Analytics -->
     <script defer src="{umami_script_url}" data-website-id="{umami_website_id}"></script>
@@ -641,7 +641,7 @@ class HTMLGenerator:
             <div class="control-group">
 
                 <div class="category-filters">
-                    {{category_filters_html}}
+                    {category_filters_html}
                 </div>
             </div>
         </div>
@@ -667,9 +667,9 @@ class HTMLGenerator:
 
     <script>
         // Usuarios reales del entorno LASTFM_USERS e iconos de LASTFM_USERS_ICONS
-        const userIcons = {{user_icons_json}};
-        const availableUsers = {{users_json}};
-        const stats = {{stats_json}};
+        const userIcons = {user_icons_json};
+        const availableUsers = {users_json};
+        const stats = {stats_json};
         const hasNovelties = stats.novelties !== undefined;
 
         // FunciÃ³n para obtener novedades de usuario desde datos precalculados
@@ -779,28 +779,6 @@ class HTMLGenerator:
         // Inicializar categorÃ­as activas
         let activeCategories = new Set(['artists']); // Por defecto mostrar artistas
         let selectedUser = '';
-
-        document.getElementById('dateRange').textContent = `${{stats.from_date || ''}} â†’ ${{stats.to_date || ''}}`;
-        document.getElementById('totalScrobbles').textContent = stats.total_scrobbles || 0;
-        document.getElementById('generatedAt').textContent = stats.generated_at || '';
-
-        // Manejar filtros de categorÃ­as
-        const categoryFilters = document.querySelectorAll('.category-filter');
-        categoryFilters.forEach(filter => {{
-            filter.addEventListener('click', () => {{
-                const category = filter.dataset.category;
-
-                if (activeCategories.has(category)) {{
-                    activeCategories.delete(category);
-                    filter.classList.remove('active');
-                }} else {{
-                    activeCategories.add(category);
-                    filter.classList.add('active');
-                }}
-
-                renderStats();
-            }});
-        }});
 
         function showArtistsPopup(itemName, category, user) {{
             const item = stats[category].find(item => item.name === itemName);
@@ -1278,7 +1256,31 @@ class HTMLGenerator:
 
         // InicializaciÃ³n
         document.addEventListener('DOMContentLoaded', function() {{
-            selectedUser = initializeUserSelector();
+            
+            // Inicializar elementos del DOM
+            document.getElementById('dateRange').textContent = `${{stats.from_date || ''}} → ${{stats.to_date || ''}}`;
+            document.getElementById('totalScrobbles').textContent = stats.total_scrobbles || 0;
+            document.getElementById('generatedAt').textContent = stats.generated_at || '';
+
+            // Manejar filtros de categorías
+            const categoryFilters = document.querySelectorAll('.category-filter');
+            categoryFilters.forEach(filter => {{
+                filter.addEventListener('click', () => {{
+                    const category = filter.dataset.category;
+
+                    if (activeCategories.has(category)) {{
+                        activeCategories.delete(category);
+                        filter.classList.remove('active');
+                    }} else {{
+                        activeCategories.add(category);
+                        filter.classList.add('active');
+                    }}
+
+                    renderStats();
+                }});
+            }});
+
+selectedUser = initializeUserSelector();
             renderStats();
         }});
     </script>
