@@ -355,18 +355,108 @@ def _norm(s: str) -> str:
     return re.sub(r"[^\w]", "", (s or "").lower())
 
 def get_users(db_path: str) -> list[str]:
+    """
+    Lee usuarios desde must_hear.db (tabla users) o desde rym_lastfm.db (tabla scrobbles).
+    Detecta automáticamente el esquema disponible.
+    """
     with sqlite3.connect(db_path) as c:
-        rows = c.execute("SELECT DISTINCT user FROM scrobbles ORDER BY user").fetchall()
+        tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "users" in tables:
+            rows = c.execute("SELECT username FROM users ORDER BY username").fetchall()
+        else:
+            rows = c.execute("SELECT DISTINCT user FROM scrobbles ORDER BY user").fetchall()
     return [r[0] for r in rows]
 
-def get_user_albums(db_path: str, user: str) -> set[tuple]:
-    """Returns set of (norm_artist, norm_album) heard by user."""
-    with sqlite3.connect(db_path) as c:
+
+def get_user_albums_from_scrobbles(scrobbles_db: str, user: str) -> set[tuple]:
+    """Lee scrobbles de rym_lastfm.db. Devuelve set de (norm_artist, norm_album)."""
+    with sqlite3.connect(scrobbles_db) as c:
         rows = c.execute(
             "SELECT artist, album FROM scrobbles WHERE user=? AND album IS NOT NULL AND album != ''",
             (user,)
         ).fetchall()
     return {(_norm(r[0]), _norm(r[1])) for r in rows}
+
+
+def get_user_albums_from_must_hear(mh_conn: sqlite3.Connection,
+                                    user: str) -> set[tuple]:
+    """
+    Lee user_heard de must_hear.db.
+    Devuelve set de (norm_artist, norm_album) para los álbumes marcados como escuchados.
+    """
+    rows = mh_conn.execute("""
+        SELECT ar.name, al.name
+        FROM user_heard uh
+        JOIN users u  ON u.id  = uh.user_id
+        JOIN albums al ON al.id = uh.album_id
+        JOIN artists ar ON ar.id = al.artist_id
+        WHERE u.username = ?
+    """, (user,)).fetchall()
+    return {(_norm(r[0]), _norm(r[1])) for r in rows}
+
+
+def populate_user_heard(mh_conn: sqlite3.Connection,
+                         user: str,
+                         collection_slug: str,
+                         scrobbles_db: str):
+    """
+    Cruza los scrobbles del usuario contra los álbumes de la colección
+    y puebla user_heard en must_hear.db.
+    Solo inserta filas nuevas (INSERT OR IGNORE).
+    """
+    user_row = mh_conn.execute(
+        "SELECT id FROM users WHERE username=?", (user,)
+    ).fetchone()
+    if not user_row:
+        return 0
+    user_id = user_row[0]
+
+    # Álbumes de la colección
+    coll_albums = mh_conn.execute("""
+        SELECT al.id, ar.name, al.name
+        FROM collection_albums ca
+        JOIN collections c  ON c.id  = ca.collection_id
+        JOIN albums al      ON al.id = ca.album_id
+        JOIN artists ar     ON ar.id = al.artist_id
+        WHERE c.slug = ?
+    """, (collection_slug,)).fetchall()
+
+    if not coll_albums:
+        return 0
+
+    # Scrobbles del usuario
+    user_nk_set = get_user_albums_from_scrobbles(scrobbles_db, user)
+
+    inserted = 0
+    for album_id, artist_name, album_name in coll_albums:
+        nk = normkey(artist_name, album_name)
+        # check_heard logic inline (substring match)
+        a_n = _norm(artist_name)
+        t_n = _norm(album_name)
+        heard = False
+        for ua, ut in user_nk_set:
+            if not ut:
+                continue
+            title_match = (t_n == ut or t_n in ut or
+                           (ut in t_n and len(ut) >= len(t_n) * 0.8))
+            if not title_match:
+                continue
+            if not a_n or a_n in ua or ua in a_n:
+                heard = True
+                break
+        if heard:
+            mh_conn.execute(
+                "INSERT OR IGNORE INTO user_heard (user_id, album_id) VALUES (?,?)",
+                (user_id, album_id)
+            )
+            inserted += 1
+    mh_conn.commit()
+    return inserted
+
+
+def get_user_albums(db_path: str, user: str) -> set[tuple]:
+    """Backwards-compat wrapper: lee de rym_lastfm.db (scrobbles)."""
+    return get_user_albums_from_scrobbles(db_path, user)
 
 def check_heard(user_albums: set, album: dict) -> bool:
     """Match by normalized (title, artist).
@@ -2525,10 +2615,28 @@ def run_scaruffi(args, root_dir: Path) -> None:
     do_genres  = getattr(args, "genres",             False)
     index_only = getattr(args, "index_only",         False)
 
-    users = args.users or get_users(args.db)
+    # Usuarios: desde must_hear.db si disponible, sino desde scrobbles
+    _mh_c  = getattr(args, "_sca_mh_conn", None)
+    _scr_path = args.scrobbles_db or args.db
+    if _mh_c:
+        users = args.users or mh_get_users(_mh_c)
+    elif _scr_path:
+        import sqlite3 as _sq
+        with _sq.connect(_scr_path) as _c:
+            users = args.users or [r[0] for r in _c.execute(
+                "SELECT DISTINCT user FROM scrobbles ORDER BY user"
+            ).fetchall()]
+    else:
+        users = args.users or []
     print(f"Scaruffi: {len(users)} users: {', '.join(users)}")
 
-    users_heard = {u: get_user_albums(args.db, u) for u in users}
+    if _scr_path:
+        import sqlite3 as _sq
+        _scr_conn = _sq.connect(_scr_path)
+        users_heard = {u: mh_get_user_albums(_scr_conn, u) for u in users}
+        _scr_conn.close()
+    else:
+        users_heard = {u: set() for u in users}
     generated   = datetime.now().strftime("%Y-%m-%d %H:%M")
     decades_data: dict = {}
 
@@ -2559,7 +2667,10 @@ def run_scaruffi(args, root_dir: Path) -> None:
                         for a in cached:
                             key = _norm(a["artist"]) + "|||" + _norm(a["title"])
                             e   = ec.get(key, {})
-                            a.setdefault("desc",   e.get("desc",   ""))
+                            a.setdefault("desc_lfm_album",  e.get("desc_lfm_album","") or e.get("desc",""))
+                            a.setdefault("desc_lfm_artist", e.get("desc_lfm_artist",""))
+                            a.setdefault("desc_mb_album",   e.get("desc_mb_album",  ""))
+                            a.setdefault("desc_mb_artist",  e.get("desc_mb_artist", ""))
                             a.setdefault("mbid",   e.get("mbid",   ""))
                             a.setdefault("genres", e.get("genres", []))
                     for a in cached:
@@ -2589,15 +2700,35 @@ def run_scaruffi(args, root_dir: Path) -> None:
             print(f"  Enriching {len(albums)} albums...")
             albums = scaruffi_enrich_albums(albums, out_dir, lfm_key, lfm_secret, do_genres)
         elif index_only:
-            enrich_path = out_dir / "scaruffi_enrich_cache.json"
-            if enrich_path.exists():
-                ec = json.loads(enrich_path.read_text())
+            # Cargar enrich desde must_hear.db (si disponible) o JSON
+            _mh_c = getattr(args, "_sca_mh_conn", None)
+            if _mh_c:
+                # Cargar desde must_hear.db usando la colección scaruffi
+                sca_desc = mh_load_collection(_mh_c, f"scaruffi_{decade}s")
+                sca_by_nk = {_norm(a["artist"]) + "|||" + _norm(a["title"]): a
+                             for a in sca_desc}
                 for a in albums:
                     key = _norm(a["artist"]) + "|||" + _norm(a["title"])
-                    e   = ec.get(key, {})
-                    a["desc"]   = e.get("desc",   "")
-                    a["mbid"]   = e.get("mbid",   "")
+                    e   = sca_by_nk.get(key, {})
+                    a["desc_lfm_album"]  = e.get("desc_lfm_album",  "")
+                    a["desc_lfm_artist"] = e.get("desc_lfm_artist", "")
+                    a["desc_mb_album"]   = e.get("desc_mb_album",   "")
+                    a["desc_mb_artist"]  = e.get("desc_mb_artist",  "")
+                    a["mbid"]   = e.get("mbid",   a.get("mbid",""))
                     a["genres"] = e.get("genres", [])
+            else:
+                enrich_path = out_dir / "scaruffi_enrich_cache.json"
+                if enrich_path.exists():
+                    ec = json.loads(enrich_path.read_text())
+                    for a in albums:
+                        key = _norm(a["artist"]) + "|||" + _norm(a["title"])
+                        e   = ec.get(key, {})
+                        a["desc_lfm_album"]  = e.get("desc_lfm_album","") or e.get("desc","")
+                        a["desc_lfm_artist"] = e.get("desc_lfm_artist","")
+                        a["desc_mb_album"]   = e.get("desc_mb_album",  "")
+                        a["desc_mb_artist"]  = e.get("desc_mb_artist", "")
+                        a["mbid"]   = e.get("mbid",   "")
+                        a["genres"] = e.get("genres", [])
 
         for a in albums:
             a["heard_by"] = [u for u in users if scaruffi_check_heard(users_heard[u], a)]
@@ -2649,8 +2780,20 @@ def run_scaruffi(args, root_dir: Path) -> None:
     # ── RateYourMusic URLs (--rateyourmusic) ──
     do_rym    = getattr(args, "rateyourmusic", False)
     searxng   = getattr(args, "searxng", "http://localhost:8485")
+    _mh_c_sca = getattr(args, "_sca_mh_conn", None)
     rym_cache_path = out_dir / "rym_cache.json"
-    if rym_cache_path.exists():
+    if _mh_c_sca:
+        # Cargar rym_urls de must_hear.db keyed por normkey para Scaruffi
+        _rym_rows = _mh_c_sca.execute("""
+            SELECT ar.name, al.name, al.rateyourmusic_url
+            FROM albums al JOIN artists ar ON ar.id=al.artist_id
+            JOIN collection_albums ca ON ca.album_id=al.id
+            JOIN collections c ON c.id=ca.collection_id
+            WHERE c.slug LIKE 'scaruffi_%' AND al.rateyourmusic_url IS NOT NULL AND al.rateyourmusic_url != ''
+        """).fetchall()
+        rym_cache = {_norm(r[0])+"|||"+_norm(r[1]): r[2] for r in _rym_rows}
+        print(f"  📦 RYM desde must_hear.db: {len(rym_cache)} entradas")
+    elif rym_cache_path.exists():
         rym_cache = json.loads(rym_cache_path.read_text())
         print(f"  📦 RYM caché cargado: {sum(1 for v in rym_cache.values() if v)}/{len(rym_cache)} con URL")
     else:
@@ -3097,9 +3240,211 @@ def update_root_index(root_dir: Path, collection_name: str, slug: str,
 
 # ── MAIN ──────────────────────────────────────────────────────────────────────
 
+
+# ══════════════════════════════════════════════════════════════════════════════
+# MUST HEAR DB LAYER  (--must-hear-db)
+# Lee álbumes/descripciones/géneros/urls de must_hear.db (esquema normalizado).
+# Los scrobbles siguen en rym_lastfm.db (--scrobbles-db).
+# ══════════════════════════════════════════════════════════════════════════════
+
+def mh_get_users(mh_conn: sqlite3.Connection) -> list[str]:
+    """Lista de usuarios desde must_hear.db.users."""
+    rows = mh_conn.execute("SELECT username FROM users ORDER BY username").fetchall()
+    return [r[0] for r in rows]
+
+
+def mh_get_user_albums(scrobbles_conn: sqlite3.Connection, user: str) -> set[tuple]:
+    """
+    Devuelve set de (norm_artist, norm_album) escuchados por user.
+    Lee de rym_lastfm.db (tabla scrobbles), igual que antes.
+    """
+    rows = scrobbles_conn.execute(
+        "SELECT artist, album FROM scrobbles "
+        "WHERE user=? AND album IS NOT NULL AND album != ''",
+        (user,)
+    ).fetchall()
+    return {(_norm(r[0]), _norm(r[1])) for r in rows}
+
+
+def mh_populate_user_heard(mh_conn: sqlite3.Connection,
+                            scrobbles_conn: sqlite3.Connection,
+                            user: str, album_ids_heard: list[tuple]):
+    """
+    Puebla user_heard en must_hear.db para un usuario dado.
+    album_ids_heard: lista de (album_id, first_heard_ts)
+    """
+    row = mh_conn.execute(
+        "SELECT id FROM users WHERE username=?", (user,)
+    ).fetchone()
+    if not row:
+        mh_conn.execute(
+            "INSERT OR IGNORE INTO users (username, lastfm_username, added_timestamp) VALUES (?,?,?)",
+            (user, user, int(time.time()))
+        )
+        row = mh_conn.execute("SELECT id FROM users WHERE username=?", (user,)).fetchone()
+    user_id = row[0]
+    for album_id, first_ts in album_ids_heard:
+        mh_conn.execute(
+            "INSERT OR IGNORE INTO user_heard (user_id, album_id, first_heard_at) VALUES (?,?,?)",
+            (user_id, album_id, first_ts)
+        )
+    mh_conn.commit()
+
+
+def mh_load_collection(mh_conn: sqlite3.Connection,
+                        collection_slug: str) -> list[dict]:
+    """
+    Carga todos los álbumes de una colección desde must_hear.db.
+    Devuelve lista de dicts con los mismos campos que series_cache.json
+    más todos los campos enriquecidos (desc, genres, urls...).
+    """
+    rows = mh_conn.execute("""
+        SELECT
+            al.id,
+            ar.name           AS artist,
+            al.name           AS title,
+            al.year,
+            al.release_group_mbid  AS mbid,
+            ca.rank,
+            al.desc_lfm_album,
+            al.desc_lfm_artist,
+            al.desc_mb_album,
+            al.desc_mb_artist,
+            al.yt_id,
+            al.rateyourmusic_url   AS rym,
+            al.spotify_id,
+            al.spotify_url,
+            al.cover_url,
+            al.scaruffi_rating,
+            al.scaruffi_note,
+            al.wikipedia_url,
+            al.wikipedia_content,
+            al.aoty_user_score,
+            al.aoty_critic_score,
+            al.metacritic_score,
+            al.label
+        FROM collection_albums ca
+        JOIN collections c  ON c.id  = ca.collection_id
+        JOIN albums al      ON al.id = ca.album_id
+        JOIN artists ar     ON ar.id = al.artist_id
+        WHERE c.slug = ?
+        ORDER BY ca.rank ASC NULLS LAST, al.year ASC
+    """, (collection_slug,)).fetchall()
+
+    col_names = [
+        "id","artist","title","year","mbid","rank",
+        "desc_lfm_album","desc_lfm_artist","desc_mb_album","desc_mb_artist",
+        "yt_id","rym","spotify_id","spotify_url","cover_url",
+        "scaruffi_rating","scaruffi_note","wikipedia_url","wikipedia_content",
+        "aoty_user_score","aoty_critic_score","metacritic_score","label",
+    ]
+
+    albums = []
+    for i, row in enumerate(rows):
+        rd = dict(zip(col_names, row))
+        rd["number"] = rd["rank"] or (i + 1)
+        # Géneros desde album_genres (JOIN genres)
+        genre_rows = mh_conn.execute("""
+            SELECT g.name FROM genres g
+            JOIN album_genres ag ON ag.genre_id = g.id
+            WHERE ag.album_id = ?
+            ORDER BY ag.weight DESC
+            LIMIT 6
+        """, (rd["id"],)).fetchall()
+        rd["genres"] = [r[0] for r in genre_rows]
+        albums.append(rd)
+
+    return albums
+
+
+def mh_album_to_json(album: dict, heard: bool) -> dict:
+    """
+    Construye el dict JSON por álbum directamente desde must_hear.db,
+    sin necesidad de los caches intermedios (desc_db, yt_cache, etc.).
+    Mantiene la misma estructura de salida que album_to_json() para
+    compatibilidad con los templates HTML existentes.
+    """
+    mbid = album.get("mbid", "")
+    cover = album.get("cover_url") or (f"{CAA}/{mbid}/front-250" if mbid else "")
+    return {
+        "n":               album.get("number", 0),
+        "title":           album.get("title", ""),
+        "artist":          album.get("artist", ""),
+        "year":            album.get("year"),
+        "mbid":            mbid,
+        "heard":           heard,
+        "cover":           cover,
+        "spotify_id":      album.get("spotify_id", ""),
+        "spotify_url":     album.get("spotify_url", ""),
+        "desc_lfm_album":  album.get("desc_lfm_album", ""),
+        "desc_lfm_artist": album.get("desc_lfm_artist", ""),
+        "desc_mb_album":   album.get("desc_mb_album", ""),
+        "desc_mb_artist":  album.get("desc_mb_artist", ""),
+        "yt_id":           album.get("yt_id", ""),
+        "genres":          album.get("genres", []),
+        "rym":             album.get("rym", ""),
+        "scaruffi_rating":   album.get("scaruffi_rating"),
+        "scaruffi_note":     album.get("scaruffi_note", ""),
+        "wikipedia_url":     album.get("wikipedia_url", ""),
+        "aoty_user_score":   album.get("aoty_user_score"),
+        "aoty_critic_score": album.get("aoty_critic_score"),
+        "metacritic_score":  album.get("metacritic_score"),
+        "label":             album.get("label", ""),
+    }
+
+
+def mh_save_fetched_data(mh_conn: sqlite3.Connection, album_id: int, fields: dict):
+    """
+    Persiste datos recién obtenidos (desc, yt_id, rym_url...) en must_hear.db.
+    Solo rellena campos vacíos (COALESCE). No sobreescribe.
+    """
+    valid = {k: v for k, v in fields.items() if v not in (None, "", [], {})}
+    if not valid:
+        return
+    ts = int(time.time())
+    set_parts, params = [], []
+    for col, val in valid.items():
+        if isinstance(val, list):
+            val = json.dumps(val, ensure_ascii=False)
+        set_parts.append(f"{col} = COALESCE({col}, ?)")
+        params.append(val)
+    set_parts.append("last_updated = ?")
+    params.extend([ts, album_id])
+    mh_conn.execute(
+        f"UPDATE albums SET {', '.join(set_parts)} WHERE id=?",
+        params
+    )
+
+
+def mh_save_genres(mh_conn: sqlite3.Connection, album_id: int,
+                   genres: list[str], source: str = "musicbrainz"):
+    """Inserta géneros nuevos en genres + album_genres para un álbum."""
+    ts = int(time.time())
+    for g in genres:
+        g = g.lower().strip()
+        if not g:
+            continue
+        mh_conn.execute(
+            "INSERT OR IGNORE INTO genres (name, source, last_updated) VALUES (?,?,?)",
+            (g, source, ts)
+        )
+        gid = mh_conn.execute("SELECT id FROM genres WHERE name=?", (g,)).fetchone()[0]
+        mh_conn.execute(
+            "INSERT OR IGNORE INTO album_genres (album_id, genre_id, weight) VALUES (?,?,?)",
+            (album_id, gid, 1.0)
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description="1001 Albums Must Hear — HTML Generator")
-    parser.add_argument("--db",     required=True, help="Ruta a lastfm_cache.db")
+    parser.add_argument("--must-hear-db", dest="must_hear_db", default=None,
+                        help="Ruta a must_hear.db (esquema normalizado: albums, artists, genres...)")
+    parser.add_argument("--scrobbles-db", dest="scrobbles_db", default=None,
+                        help="Ruta a rym_lastfm.db (scrobbles para calcular heard). "
+                             "Si no se indica, se usa --must-hear-db para usuarios y scrobbles.")
+    # Compatibilidad: --db sigue funcionando como alias de --scrobbles-db
+    parser.add_argument("--db", dest="db", default=None,
+                        help="[legacy] Alias de --scrobbles-db para compatibilidad")
     parser.add_argument("--out",    default="docs/must_hear",
                         help="Directorio raíz de salida (contiene el index superior)")
     parser.add_argument("--series", default=DEFAULT_SERIES, help="URL de la serie en MusicBrainz")
@@ -3147,16 +3492,46 @@ def main():
     root_dir = Path(args.out)
     root_dir.mkdir(parents=True, exist_ok=True)
 
+    # ── Conexiones a bases de datos ──────────────────────────────────────────
+    # --db es alias legacy de --scrobbles-db
+    scrobbles_db_path = args.scrobbles_db or args.db
+    mh_db_path        = args.must_hear_db
+
+    mh_conn         = None
+    scrobbles_conn  = None
+
+    if mh_db_path:
+        p = Path(mh_db_path)
+        if not p.exists():
+            print(f"❌ --must-hear-db no existe: {p}", file=__import__("sys").stderr)
+            return
+        mh_conn = sqlite3.connect(str(p))
+        mh_conn.execute("PRAGMA journal_mode=WAL")
+        mh_conn.execute("PRAGMA synchronous=NORMAL")
+        print(f"🗄  must_hear.db: {p}")
+
+    if scrobbles_db_path:
+        p = Path(scrobbles_db_path)
+        if not p.exists():
+            print(f"❌ --scrobbles-db no existe: {p}", file=__import__("sys").stderr)
+            return
+        scrobbles_conn = sqlite3.connect(str(p))
+        scrobbles_conn.execute("PRAGMA query_only=ON")
+        print(f"🗄  scrobbles.db: {p}")
+
     # Scaruffi mode: fully separate flow
     if getattr(args, "scaruffi_decades", False):
+        if mh_conn:
+            args._sca_mh_conn = mh_conn
         run_scaruffi(args, root_dir)
+        if mh_conn: mh_conn.close()
+        if scrobbles_conn: scrobbles_conn.close()
         return
 
-    # Slug: directorio de esta colección dentro del root
+    # ── Slug y directorio de salida ──────────────────────────────────────────
     if args.slug:
         slug = args.slug
     else:
-        # Auto-slug from series name: lowercase, spaces→underscores, strip non-alnum
         slug = re.sub(r"[^a-z0-9]+", "_", args.name.lower()).strip("_")
         slug = re.sub(r"_+", "_", slug)
 
@@ -3165,12 +3540,23 @@ def main():
 
     cache_path = Path(args.cache) if args.cache else out_dir / "series_cache.json"
 
-    # --index-only implies --from-cache and skips all API fetching
     if args.index_only:
         args.from_cache = True
 
-    # 1. Obtener lista de álbumes
-    if args.from_cache:
+    # ── 1. Lista de álbumes ──────────────────────────────────────────────────
+    if mh_conn:
+        # Modo must_hear.db: cargar directamente de la BD
+        albums = mh_load_collection(mh_conn, slug)
+        if not albums:
+            print(f"⚠ No hay álbumes para la colección '{slug}' en must_hear.db")
+            print(f"  Colecciones disponibles:")
+            for row in mh_conn.execute("SELECT slug, name, total_albums FROM collections").fetchall():
+                print(f"    {row[0]:<30} {row[2]} álbumes  ({row[1]})")
+            if mh_conn: mh_conn.close()
+            if scrobbles_conn: scrobbles_conn.close()
+            return
+        print(f"\n📦 {len(albums)} álbumes desde must_hear.db (colección '{slug}')")
+    elif args.from_cache:
         if not cache_path.exists():
             print(f"❌ --from-cache / --index-only: no existe {cache_path}")
             return
@@ -3180,104 +3566,178 @@ def main():
         albums = fetch_series(args.series, cache_path)
         print(f"\n🎵 {len(albums)} álbumes en la serie")
 
-    # 1b. Descripciones / info de álbumes (skip if --index-only)
-    if args.index_only:
-        # Load whichever description cache exists (migrate legacy 'desc' field)
-        desc_db = {}
-        for fname in ("descriptions_lastfm_cache.json", "descriptions_1001_cache.json"):
-            p = cache_path.parent / fname
-            if p.exists():
-                data = json.loads(p.read_text())
-                for k, v in data.items():
-                    v = _migrate_desc_entry(v)
-                    if k not in desc_db:
-                        desc_db[k] = v
-                    else:
-                        # Merge: keep non-empty fields from each source
-                        for field in ("desc_lfm_album","desc_lfm_artist","desc_mb_album","desc_mb_artist","spotify_id"):
-                            if v.get(field) and not desc_db[k].get(field):
-                                desc_db[k][field] = v[field]
-                print(f"  📦 Desc cargado desde {fname}: {len(data)} entradas")
-    else:
-        desc_db = fetch_album_info(albums, cache_path, args)
+    # ── 1b. Descripciones e info enriquecida (solo si NO usamos must_hear.db) ─
+    # Con must_hear.db ya vienen incluidas en mh_load_collection()
+    if not mh_conn:
+        if args.index_only:
+            desc_db = {}
+            for fname in ("descriptions_lastfm_cache.json", "descriptions_1001_cache.json"):
+                p = cache_path.parent / fname
+                if p.exists():
+                    data = json.loads(p.read_text())
+                    for k, v in data.items():
+                        v = _migrate_desc_entry(v)
+                        if k not in desc_db:
+                            desc_db[k] = v
+                        else:
+                            for field in ("desc_lfm_album","desc_lfm_artist","desc_mb_album","desc_mb_artist","spotify_id"):
+                                if v.get(field) and not desc_db[k].get(field):
+                                    desc_db[k][field] = v[field]
+                    print(f"  📦 Desc cargado desde {fname}: {len(data)} entradas")
+        else:
+            desc_db = fetch_album_info(albums, cache_path, args)
 
-    # 1c. YouTube IDs — always load existing cache; only re-fetch if --youtube passed
-    yt_cache_path = cache_path.parent / "youtube_cache.json"
-    if yt_cache_path.exists():
-        yt_cache = json.loads(yt_cache_path.read_text())
-        print(f"  📦 YouTube caché cargado: {sum(1 for v in yt_cache.values() if v)}/{len(yt_cache)} con vídeo")
-    else:
-        yt_cache = {}
-    if args.youtube and not args.index_only:
-        print("\n🎬 YouTube pre-fetch")
-        yt_cache = fetch_youtube_ids(albums, cache_path)
+        yt_cache_path = cache_path.parent / "youtube_cache.json"
+        yt_cache = json.loads(yt_cache_path.read_text()) if yt_cache_path.exists() else {}
+        if yt_cache:
+            print(f"  📦 YouTube caché: {sum(1 for v in yt_cache.values() if v)}/{len(yt_cache)} con vídeo")
+        if args.youtube and not args.index_only:
+            print("\n🎬 YouTube pre-fetch")
+            yt_cache = fetch_youtube_ids(albums, cache_path)
 
-    # 1d. Genre IDs — always load existing cache; only re-fetch if --genres passed
-    genre_cache_path = cache_path.parent / "genres_mb_cache.json"
-    if genre_cache_path.exists():
-        genre_cache = json.loads(genre_cache_path.read_text())
-        print(f"  📦 Géneros caché cargado: {sum(1 for v in genre_cache.values() if v)}/{len(genre_cache)} con géneros")
-    else:
-        genre_cache = {}
-    if args.genres and not args.index_only:
-        print("\n🎸 MusicBrainz géneros pre-fetch")
-        genre_cache = fetch_genres_musicbrainz(albums, cache_path)
+        genre_cache_path = cache_path.parent / "genres_mb_cache.json"
+        genre_cache = json.loads(genre_cache_path.read_text()) if genre_cache_path.exists() else {}
+        if genre_cache:
+            print(f"  📦 Géneros: {sum(1 for v in genre_cache.values() if v)}/{len(genre_cache)} con géneros")
+        if args.genres and not args.index_only:
+            print("\n🎸 MusicBrainz géneros pre-fetch")
+            genre_cache = fetch_genres_musicbrainz(albums, cache_path)
 
-    # 1e. RateYourMusic URLs — always load existing cache; only re-fetch if --rateyourmusic passed
-    rym_cache_path = cache_path.parent / "rym_cache.json"
-    if rym_cache_path.exists():
-        rym_cache = json.loads(rym_cache_path.read_text())
-        print(f"  📦 RYM caché cargado: {sum(1 for v in rym_cache.values() if v)}/{len(rym_cache)} con URL")
+        rym_cache_path = cache_path.parent / "rym_cache.json"
+        rym_cache = json.loads(rym_cache_path.read_text()) if rym_cache_path.exists() else {}
+        if rym_cache:
+            print(f"  📦 RYM: {sum(1 for v in rym_cache.values() if v)}/{len(rym_cache)} con URL")
+        if args.rateyourmusic and not args.index_only:
+            print("\n🎵 RateYourMusic pre-fetch")
+            rym_cache = fetch_rym_urls(albums, cache_path, searxng=args.searxng, key_field="mbid")
     else:
-        rym_cache = {}
-    if args.rateyourmusic and not args.index_only:
-        print("\n🎵 RateYourMusic pre-fetch")
-        rym_cache = fetch_rym_urls(albums, cache_path, searxng=args.searxng, key_field="mbid")
+        # Con must_hear.db: si se pasan flags de fetch, enriquecer y persistir
+        if args.youtube and not args.index_only:
+            print("\n🎬 YouTube pre-fetch")
+            # Construir lista compatible con fetch_youtube_ids
+            yt_input = [{"artist": a["artist"], "title": a["title"],
+                         "mbid": a["mbid"]} for a in albums]
+            yt_result = fetch_youtube_ids(yt_input, cache_path)
+            for album in albums:
+                yt_id = yt_result.get(album["mbid"], "")
+                if yt_id:
+                    album["yt_id"] = yt_id
+                    mh_save_fetched_data(mh_conn, album["id"], {"yt_id": yt_id})
+            mh_conn.commit()
 
-    # 1d. Audit mode: show gaps in cache and exit
+        if args.genres and not args.index_only:
+            print("\n🎸 MusicBrainz géneros pre-fetch")
+            genre_input = [{"artist": a["artist"], "title": a["title"],
+                            "mbid": a["mbid"]} for a in albums]
+            genre_result = fetch_genres_musicbrainz(genre_input, cache_path)
+            for album in albums:
+                genres = genre_result.get(album["mbid"], [])
+                if genres:
+                    album["genres"] = genres
+                    mh_save_genres(mh_conn, album["id"], genres, "musicbrainz")
+            mh_conn.commit()
+
+        if args.rateyourmusic and not args.index_only:
+            print("\n🎵 RateYourMusic pre-fetch")
+            rym_input = [{"artist": a["artist"], "title": a["title"],
+                          "mbid": a["mbid"]} for a in albums]
+            rym_result = fetch_rym_urls(rym_input, cache_path,
+                                        searxng=args.searxng, key_field="mbid")
+            for album in albums:
+                rym_url = rym_result.get(album["mbid"], "")
+                if rym_url:
+                    album["rym"] = rym_url
+                    mh_save_fetched_data(mh_conn, album["id"],
+                                         {"rateyourmusic_url": rym_url})
+            mh_conn.commit()
+
+        if args.lastfm_api_key and not args.index_only:
+            print("\n📖 Last.fm / MusicBrainz descripciones pre-fetch")
+            desc_input = [{"artist": a["artist"], "title": a["title"],
+                           "mbid": a["mbid"]} for a in albums]
+            fresh = fetch_album_info_lastfm(desc_input, cache_path,
+                                             args.lastfm_api_key,
+                                             args.lastfm_api_secret or "",
+                                             fetch_mb=True)
+            for album in albums:
+                nk = _norm(album["artist"]) + "|||" + _norm(album["title"])
+                v  = fresh.get(nk, {})
+                for field in ("desc_lfm_album","desc_lfm_artist",
+                              "desc_mb_album","desc_mb_artist"):
+                    if v.get(field) and not album.get(field):
+                        album[field] = v[field]
+                        mh_save_fetched_data(mh_conn, album["id"],
+                                             {field: v[field]})
+            mh_conn.commit()
+
+    # ── Audit mode ───────────────────────────────────────────────────────────
     if args.audit:
         print("\n🔍 AUDIT — álbumes con datos incompletos:")
-        no_desc = []; no_yt = []
-        for album in albums:
-            key = _norm(album["artist"]) + "|||" + _norm(album["title"])
-            info = desc_db.get(key, {})
-            label = f"  #{album['number']:4d}  {album['artist']} — {album['title']}"
-            if not info.get("desc"):        no_desc.append(label)
-            if not yt_cache.get(album["mbid"]): no_yt.append(label)
-
+        no_desc = [a for a in albums if not a.get("desc_lfm_album")]
+        no_yt   = [a for a in albums if not a.get("yt_id")]
         for section, items in [
             (f"Sin descripción ({len(no_desc)})", no_desc),
             (f"Sin YouTube ({len(no_yt)})", no_yt),
         ]:
             print(f"\n{'─'*50}\n{section}:")
-            for item in items[:20]:
-                print(item)
+            for a in items[:20]:
+                print(f"  #{a.get('number',0):4d}  {a['artist']} — {a['title']}")
             if len(items) > 20:
                 print(f"  ... y {len(items)-20} más")
+        if mh_conn: mh_conn.close()
+        if scrobbles_conn: scrobbles_conn.close()
         return
 
-    # 2. Obtener usuarios
-    users = args.users or get_users(args.db)
+    # ── 2. Usuarios ───────────────────────────────────────────────────────────
+    if mh_conn:
+        users = args.users or mh_get_users(mh_conn)
+    elif scrobbles_conn:
+        rows = scrobbles_conn.execute(
+            "SELECT DISTINCT user FROM scrobbles ORDER BY user"
+        ).fetchall()
+        users = args.users or [r[0] for r in rows]
+    else:
+        users = args.users or []
     print(f"👥 {len(users)} usuarios: {', '.join(users)}")
 
     users_index = []
+    heard_album_ids_by_user: dict[str, list] = {}  # para poblar user_heard
 
-    # 3. Por cada usuario
+    # ── 3. Por cada usuario ───────────────────────────────────────────────────
     for user in users:
         print(f"\n── {user} ──")
-        user_albums = get_user_albums(args.db, user)
-        print(f"   {len(user_albums)} álbumes únicos en DB")
+
+        # Obtener scrobbles del usuario
+        if scrobbles_conn:
+            user_scrobbles = mh_get_user_albums(scrobbles_conn, user)
+        else:
+            user_scrobbles = set()
+        print(f"   {len(user_scrobbles)} scrobbles únicos")
 
         albums_data = []
+        heard_ids   = []
+
         for album in albums:
-            heard = check_heard(user_albums, album)
-            albums_data.append(album_to_json(album, heard, desc_db, yt_cache, genre_cache, rym_cache))
+            if mh_conn:
+                heard = check_heard(user_scrobbles, album)
+                jdata = mh_album_to_json(album, heard)
+                if heard:
+                    heard_ids.append((album["id"], 0))
+            else:
+                heard = check_heard(user_scrobbles, album)
+                jdata = album_to_json(album, heard, desc_db, yt_cache,
+                                      genre_cache, rym_cache)
+            albums_data.append(jdata)
 
         heard_count = sum(1 for a in albums_data if a["heard"])
         pct = round(heard_count / len(albums_data) * 100, 1) if albums_data else 0
         print(f"   ✅ {heard_count}/{len(albums_data)} escuchados ({pct}%)")
 
-        # Save per-user JSON (external data file)
+        # Poblar user_heard en must_hear.db
+        if mh_conn and heard_ids:
+            mh_populate_user_heard(mh_conn, scrobbles_conn, user, heard_ids)
+
+        # Guardar JSON por usuario
         safe_user = re.sub(r"[^a-z0-9]", "_", user.lower())
         data_dir  = out_dir / "data"
         data_dir.mkdir(exist_ok=True)
@@ -3301,16 +3761,19 @@ def main():
             "pct":   pct,
         })
 
-    # 4. Collection index (usuarios de esta colección)
+    # ── 4. Collection index ───────────────────────────────────────────────────
     users_index.sort(key=lambda u: u["pct"], reverse=True)
     generated = datetime.now().strftime("%Y-%m-%d %H:%M")
     index_html = render_collection_index_html(users_index, args.name, generated)
     (out_dir / "index.html").write_text(index_html, encoding="utf-8")
     print(f"\n📋 collection index → {out_dir / 'index.html'}")
 
-    # 5. Root index (agrupa todas las colecciones)
+    # ── 5. Root index ─────────────────────────────────────────────────────────
     update_root_index(root_dir, args.name, slug, users_index, generated)
     print(f"\n🎉 Listo! Abre: {root_dir / 'index.html'}")
+
+    if mh_conn: mh_conn.close()
+    if scrobbles_conn: scrobbles_conn.close()
 
 if __name__ == "__main__":
     main()
