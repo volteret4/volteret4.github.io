@@ -636,6 +636,7 @@ def render_sputnik_genre_html(
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{ge} — {cn}</title>
 <style>{_CSS}</style>
+<script defer src="https://cloud.umami.is/script.js" data-website-id="5d84fd6c-0760-4a0c-a2d0-ffabb82179f5"></script>
 </head>
 <body>
 <div class="hdr">
@@ -827,6 +828,7 @@ def render_sputnik_index_html(
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{cn}</title>
 <style>{_CSS}</style>
+<script defer src="https://cloud.umami.is/script.js" data-website-id="5d84fd6c-0760-4a0c-a2d0-ffabb82179f5"></script>
 </head>
 <body>
 <div class="hdr">
