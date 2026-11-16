@@ -1298,6 +1298,7 @@ function collapseAllAcc() {{
 // ── Popular albums pagination ──────────────────────────────────────────────
 const POP_DATA = {pop_data_js};
 const POP_COLORS = {pop_colors_js};
+const POP_USERS = Object.keys(POP_COLORS);
 const POP_PAGE_SIZE = {pop_page_size};
 let popCurrentPage = 0;
 
