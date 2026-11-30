@@ -34,6 +34,15 @@ from tools.must_hear.rym_must_hear import (
     rym_sync_to_db, STATE_DIR, RYM_BASE, COVER_PLACEHOLDER,
 )
 
+# Caché del scraper: fuera de docs/ (no se publica), ignorada por git
+CACHE_DIR = Path(__file__).resolve().parents[2] / "db" / "rym_chart_cache"
+
+
+def rym_chart_cache_path(slug: str) -> Path:
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    return CACHE_DIR / f"{slug}.json"
+
+
 # ── SLUG / NAME HELPERS ───────────────────────────────────────────────────────
 
 def _slug_from_chart_url(url: str) -> str:
@@ -440,7 +449,7 @@ def run_rym_chart(args, root_dir: Path) -> None:
         mh_get_users, mh_get_user_albums, mh_load_collection,
         check_heard, mh_album_to_json, render_collection_html_v2,
         update_root_index, update_collection_group_index,
-        mh_populate_user_heard,
+        mh_populate_user_heard, mh_write_collection_data,
     )
 
     chart_url  = getattr(args, "rym_chart_url",   None) or getattr(args, "url", None)
@@ -470,7 +479,7 @@ def run_rym_chart(args, root_dir: Path) -> None:
         out_dir   = root_dir / slug
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    cache_path = out_dir / "rym_chart_cache.json"
+    cache_path = rym_chart_cache_path(slug)
     generated  = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     # ── DB connections ───────────────────────────────────────────────────────
@@ -563,6 +572,7 @@ def run_rym_chart(args, root_dir: Path) -> None:
     data_dir.mkdir(exist_ok=True)
 
     users_index = []
+    users_albums: dict[str, list] = {}
     for user in users:
         user_scrobbles = users_heard.get(user, set())
         albums_data    = []
@@ -595,14 +605,7 @@ def run_rym_chart(args, root_dir: Path) -> None:
 
         heard_count = sum(1 for a in albums_data if a["heard"])
         pct         = round(heard_count / len(albums_data) * 100, 1) if albums_data else 0
-        safe_user   = re.sub(r"[^a-z0-9]", "_", user.lower())
-        json_fname  = f"{safe_user}.json"
-        fname       = f"user_{safe_user}.html"
-
-        (data_dir / json_fname).write_text(
-            json.dumps(albums_data, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8"
-        )
+        users_albums[user] = albums_data
 
         if heard_ids and mh_conn and not index_only:
             try:
@@ -614,11 +617,12 @@ def run_rym_chart(args, root_dir: Path) -> None:
                 pass
 
         users_index.append({
-            "user": user, "json_fname": json_fname,
+            "user": user,
             "heard": heard_count, "total": len(albums_data), "pct": pct,
         })
         print(f"   {user}: {heard_count}/{len(albums_data)} ({pct}%)")
 
+    mh_write_collection_data(data_dir, users_albums)
     users_index.sort(key=lambda u: u["pct"], reverse=True)
 
     # ── Collection index ─────────────────────────────────────────────────────

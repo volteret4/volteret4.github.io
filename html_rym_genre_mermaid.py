@@ -25,6 +25,9 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
+# Caché de charts RYM (scraper), fuera de docs/
+RYM_CHART_CACHE_DIR = Path(__file__).resolve().parent / "db" / "rym_chart_cache"
+
 
 # ── helpers ────────────────────────────────────────────────────────────────
 
@@ -62,7 +65,7 @@ def get_scraped_collections(
                 continue
             if d.name in result:
                 continue
-            cache = d / "rym_chart_cache.json"
+            cache = RYM_CHART_CACHE_DIR / f"{d.name}.json"
             if cache.exists():
                 try:
                     albums = json.loads(cache.read_text(encoding="utf-8"))
@@ -118,7 +121,7 @@ def get_top_albums_per_collection(
         for slug in collection_slugs:
             if slug in db_slugs:
                 continue
-            cache = charts_dir / slug / "rym_chart_cache.json"
+            cache = RYM_CHART_CACHE_DIR / f"{slug}.json"
             if not cache.exists():
                 continue
             try:

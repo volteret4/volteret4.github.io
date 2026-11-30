@@ -622,6 +622,7 @@ def run_4chan(args, root_dir: Path) -> None:
         mh_get_users, mh_get_user_albums, mh_load_collection, check_heard,
         mh_album_to_json, render_collection_html_v2,
         update_root_index, update_collection_group_index,
+        mh_write_collection_data,
     )
 
     img_url    = args.series
@@ -709,6 +710,7 @@ def run_4chan(args, root_dir: Path) -> None:
     data_dir = out_dir / "data"
     data_dir.mkdir(exist_ok=True)
     users_index = []
+    users_albums: dict[str, list] = {}
 
     for user in users:
         scrobbles  = users_heard.get(user, set())
@@ -739,18 +741,14 @@ def run_4chan(args, root_dir: Path) -> None:
 
         heard_count = sum(1 for a in albums_data if a["heard"])
         pct         = round(heard_count / len(albums_data) * 100, 1) if albums_data else 0
-        safe_user   = re.sub(r"[^a-z0-9]", "_", user.lower())
-
-        (data_dir / f"{safe_user}.json").write_text(
-            json.dumps(albums_data, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
-        )
+        users_albums[user] = albums_data
         users_index.append({
-            "user": user, "json_fname": f"{safe_user}.json",
+            "user": user,
             "heard": heard_count, "total": len(albums_data), "pct": pct,
         })
         print(f"   {user}: {heard_count}/{len(albums_data)} ({pct}%)")
 
+    mh_write_collection_data(data_dir, users_albums)
     users_index.sort(key=lambda u: u["pct"], reverse=True)
 
     (out_dir / "index.html").write_text(

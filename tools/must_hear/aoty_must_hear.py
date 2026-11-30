@@ -221,21 +221,10 @@ def _get_user_albums(db_path: str, user: str) -> set[tuple]:
 # ── HEARD CHECK ────────────────────────────────────────────────────────────────
 
 def aoty_check_heard(user_albums: set, album: dict) -> bool:
-    """Fuzzy match: album heard if title+artist match scrobbles."""
-    a_n = _norm(album["artist"])
-    t_n = _norm(album["title"])
-    if not t_n:
-        return False
-    for ua, ut in user_albums:
-        if not ut:
-            continue
-        title_match = (t_n == ut or t_n in ut or
-                       (ut in t_n and len(ut) >= len(t_n) * 0.8))
-        if not title_match:
-            continue
-        if not a_n or a_n in ua or ua in a_n:
-            return True
-    return False
+    """Fuzzy match: album heard if title+artist match scrobbles.
+    Mismas reglas que html_must_hear.check_heard (versión indexada)."""
+    from html_must_hear import check_heard
+    return check_heard(user_albums, album)
 
 
 # ── HTML RENDERING ─────────────────────────────────────────────────────────────

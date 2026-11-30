@@ -127,7 +127,53 @@ def _get_scrobbles(scr_conn, user: str) -> set:
         return set()
 
 
+_SP_INDEX: dict[int, tuple] = {}
+
+
+def _sp_index(scrobbles: set) -> tuple:
+    """Índice de títulos (incluye vacíos) + memo de resultados para un set."""
+    hit = _SP_INDEX.get(id(scrobbles))
+    if hit is not None and hit[0] is scrobbles:
+        return hit
+    by_title: dict[str, list[str]] = {}
+    for sa, st in scrobbles:
+        by_title.setdefault(st, []).append(sa)
+    titles = [t for t in by_title if len(t) >= 4]
+    big = "\x00".join(titles)   # _norm solo deja \w: \x00 no aparece
+    starts, pos = [], 0
+    for t in titles:
+        starts.append(pos)
+        pos += len(t) + 1
+    entry = (scrobbles, by_title, big, starts, titles, {})
+    _SP_INDEX[id(scrobbles)] = entry
+    return entry
+
+
 def _check_heard(scrobbles: set, artist: str, title: str) -> bool:
+    """Mismas reglas que _check_heard_slow, con índice de títulos y memo."""
+    import bisect
+    na, nt = _norm(artist), _norm(title)
+    _, by_title, big, starts, titles, memo = _sp_index(scrobbles)
+    if (na, nt) in memo:
+        return memo[(na, nt)]
+    cands = {nt} if nt in by_title else set()
+    L = len(nt)
+    if L >= 4:
+        i = big.find(nt)                       # títulos que contienen nt
+        while i != -1:
+            cands.add(titles[bisect.bisect_right(starts, i) - 1])
+            i = big.find(nt, i + 1)
+        for k in range(4, L):                  # títulos (>=4) contenidos en nt
+            for j in range(L - k + 1):
+                sub = nt[j:j + k]
+                if sub in by_title:
+                    cands.add(sub)
+    res = any(na in sa or sa in na for st in cands for sa in by_title[st])
+    memo[(na, nt)] = res
+    return res
+
+
+def _check_heard_slow(scrobbles: set, artist: str, title: str) -> bool:
     na, nt = _norm(artist), _norm(title)
     for sa, st in scrobbles:
         if not (na in sa or sa in na):

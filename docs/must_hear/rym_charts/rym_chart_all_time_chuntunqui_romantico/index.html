@@ -463,7 +463,20 @@ let _userPct = null;
 let RECO_SET = new Set();
 let recoLoaded = false;
 const SERIES_NAME = "RYM Top \u2014 Regional Music \u2014 Chuntunqui rom\u00e1ntico";
-const MH_USERS_DATA = [{"user": "MaxtorUwU", "json": "data/maxtoruwu.json", "heard": 1, "total": 1, "pct": 100.0}, {"user": "BipolarMuzik", "json": "data/bipolarmuzik.json", "heard": 0, "total": 1, "pct": 0.0}, {"user": "EliasJ72", "json": "data/eliasj72.json", "heard": 0, "total": 1, "pct": 0.0}, {"user": "Frikomid", "json": "data/frikomid.json", "heard": 0, "total": 1, "pct": 0.0}, {"user": "GabredMared", "json": "data/gabredmared.json", "heard": 0, "total": 1, "pct": 0.0}, {"user": "Lonsonxd", "json": "data/lonsonxd.json", "heard": 0, "total": 1, "pct": 0.0}, {"user": "Nubis84", "json": "data/nubis84.json", "heard": 0, "total": 1, "pct": 0.0}, {"user": "Rocky_stereo", "json": "data/rocky_stereo.json", "heard": 0, "total": 1, "pct": 0.0}, {"user": "alberto_gu", "json": "data/alberto_gu.json", "heard": 0, "total": 1, "pct": 0.0}, {"user": "armandwave", "json": "data/armandwave.json", "heard": 0, "total": 1, "pct": 0.0}, {"user": "paqueradejere", "json": "data/paqueradejere.json", "heard": 0, "total": 1, "pct": 0.0}, {"user": "sdecandelario", "json": "data/sdecandelario.json", "heard": 0, "total": 1, "pct": 0.0}, {"user": "verygooood", "json": "data/verygooood.json", "heard": 0, "total": 1, "pct": 0.0}];
+const MH_USERS_DATA = [{"user": "MaxtorUwU", "json": null, "heard": 1, "total": 1, "pct": 100.0}, {"user": "BipolarMuzik", "json": null, "heard": 0, "total": 1, "pct": 0.0}, {"user": "EliasJ72", "json": null, "heard": 0, "total": 1, "pct": 0.0}, {"user": "Frikomid", "json": null, "heard": 0, "total": 1, "pct": 0.0}, {"user": "GabredMared", "json": null, "heard": 0, "total": 1, "pct": 0.0}, {"user": "Lonsonxd", "json": null, "heard": 0, "total": 1, "pct": 0.0}, {"user": "Nubis84", "json": null, "heard": 0, "total": 1, "pct": 0.0}, {"user": "Rocky_stereo", "json": null, "heard": 0, "total": 1, "pct": 0.0}, {"user": "alberto_gu", "json": null, "heard": 0, "total": 1, "pct": 0.0}, {"user": "armandwave", "json": null, "heard": 0, "total": 1, "pct": 0.0}, {"user": "paqueradejere", "json": null, "heard": 0, "total": 1, "pct": 0.0}, {"user": "sdecandelario", "json": null, "heard": 0, "total": 1, "pct": 0.0}, {"user": "verygooood", "json": null, "heard": 0, "total": 1, "pct": 0.0}];
+// Datos compartidos: albums.json una vez + heard.json {user: [índices]}
+let _mhShared = null;
+function mhFetchJSON(url) {
+  return fetch(url).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+}
+function mhFetchUserAlbums(u) {
+  if (u.json) return mhFetchJSON(u.json);
+  if (!_mhShared) _mhShared = Promise.all([mhFetchJSON('data/albums.json'), mhFetchJSON('data/heard.json')]);
+  return _mhShared.then(([albums, heard]) => {
+    const s = new Set(heard[u.user] || []);
+    return albums.map((a, i) => Object.assign({}, a, {heard: s.has(i)}));
+  });
+}
 
 function thumbUrl(url) {
   if (!url) return url;
@@ -717,8 +730,7 @@ function loadUserData(username) {
   });
   document.getElementById('search').value = '';
   updateMobStatsBar();
-  fetch(u.json)
-    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+  mhFetchUserAlbums(u)
     .then(data => {
       ALBUMS = data;
       buildGrid();
@@ -746,8 +758,8 @@ function loadRecoData() {
   if (others.length === 0) { recoLoaded = true; applyFilters(); return; }
   let pending = others.length;
   others.forEach(u => {
-    fetch(u.json)
-      .then(r => r.ok ? r.json() : [])
+    mhFetchUserAlbums(u)
+      .catch(() => [])
       .then(data => { data.forEach(a => { if (a.heard && a.mbid) RECO_SET.add(a.mbid); }); })
       .catch(() => {})
       .finally(() => { if (--pending === 0) { recoLoaded = true; applyFilters(); } });

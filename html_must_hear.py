@@ -603,7 +603,73 @@ def get_user_albums(db_path: str, user: str) -> set[tuple]:
     """Backwards-compat wrapper: lee de rym_lastfm.db (scrobbles)."""
     return get_user_albums_from_scrobbles(db_path, user)
 
+_HEARD_INDEX: dict[int, tuple] = {}   # id(user_albums) -> (user_albums, big, starts, by_title)
+_HEARD_INDEX_LOCK = threading.Lock()
+
+
+def _heard_index(user_albums: set) -> tuple:
+    """Índice de títulos de un set de (artista, título) normalizados.
+    Guarda referencia al set para que su id() no se reutilice."""
+    key = id(user_albums)
+    hit = _HEARD_INDEX.get(key)
+    if hit is not None and hit[0] is user_albums:
+        return hit
+    by_title: dict[str, list[str]] = {}
+    for ua, ut in user_albums:
+        if ut:
+            by_title.setdefault(ut, []).append(ua)
+    titles = list(by_title)
+    # _norm deja solo \w, así que \x00 no aparece en ningún título
+    big = "\x00".join(titles)
+    starts, pos = [], 0
+    for t in titles:
+        starts.append(pos)
+        pos += len(t) + 1
+    entry = (user_albums, big, starts, titles, by_title, {})
+    with _HEARD_INDEX_LOCK:
+        _HEARD_INDEX[key] = entry
+    return entry
+
+
 def check_heard(user_albums: set, album: dict) -> bool:
+    """Igual que _check_heard_slow pero con índice de títulos (mismas reglas)
+    y resultados memorizados por (artista, título) para cada set de usuario."""
+    a_n = _norm(album["artist"])
+    t_n = _norm(album["title"])
+    if not t_n:
+        return False
+    entry = _heard_index(user_albums)
+    memo = entry[5]
+    hit = memo.get((a_n, t_n))
+    if hit is None:
+        hit = memo[(a_n, t_n)] = _check_heard_indexed(entry, a_n, t_n)
+    return hit
+
+
+def _check_heard_indexed(entry: tuple, a_n: str, t_n: str) -> bool:
+    import bisect
+    _, big, starts, titles, by_title, _memo = entry
+    cands: set[str] = set()
+    # t_n == ut o t_n in ut: buscar t_n en el texto con todos los títulos
+    i = big.find(t_n)
+    while i != -1:
+        cands.add(titles[bisect.bisect_right(starts, i) - 1])
+        i = big.find(t_n, i + 1)
+    # ut in t_n con len(ut) >= 0.8·len(t_n): subcadenas largas de t_n
+    L = len(t_n)
+    for k in range((4 * L + 4) // 5, L):
+        for j in range(L - k + 1):
+            sub = t_n[j:j + k]
+            if sub in by_title:
+                cands.add(sub)
+    for ut in cands:
+        for ua in by_title[ut]:
+            if not a_n or a_n in ua or ua in a_n:
+                return True
+    return False
+
+
+def _check_heard_slow(user_albums: set, album: dict) -> bool:
     """Match by normalized (title, artist).
     Title: canonical title must be contained in the scrobble title OR vice-versa
            (handles remasters, editions, bonus discs, e.g.
@@ -2109,19 +2175,7 @@ def scaruffi_enrich_albums(albums: list, cache_dir: Path,
     return albums
 
 def scaruffi_check_heard(user_albums: set, album: dict) -> bool:
-    a_n = _norm(album["artist"])
-    t_n = _norm(album["title"])
-    if not t_n:
-        return False
-    for ua, ut in user_albums:
-        if not ut:
-            continue
-        title_match = (t_n == ut or t_n in ut or (ut in t_n and len(ut) >= len(t_n) * 0.8))
-        if not title_match:
-            continue
-        if not a_n or a_n in ua or ua in a_n:
-            return True
-    return False
+    return check_heard(user_albums, album)   # mismas reglas
 
 
 def render_scaruffi_decade_html(decade: str, albums: list, users_heard: dict,
@@ -3408,11 +3462,13 @@ def render_collection_html_v2(
     """
     Generates a single multi-user album grid index.html.
     User switching is done via modal popup + dynamic JSON fetch.
-    `users_data` items: {user, heard, total, pct, json_fname}
+    `users_data` items: {user, heard, total, pct[, json_fname]}
+    Sin json_fname, los datos se leen de data/albums.json + data/heard.json
+    (ver mh_write_collection_data).
     """
     mh_users_js = json.dumps(
         [{"user": d["user"],
-          "json": f"data/{d['json_fname']}",
+          "json": f"data/{d['json_fname']}" if d.get("json_fname") else None,
           "heard": d["heard"],
           "total": d.get("total", 0),
           "pct": d["pct"]}
@@ -3839,6 +3895,19 @@ let RECO_SET = new Set();
 let recoLoaded = false;
 const SERIES_NAME = {json.dumps(series_name)};
 const MH_USERS_DATA = {mh_users_js};
+// Datos compartidos: albums.json una vez + heard.json {{user: [índices]}}
+let _mhShared = null;
+function mhFetchJSON(url) {{
+  return fetch(url).then(r => {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }});
+}}
+function mhFetchUserAlbums(u) {{
+  if (u.json) return mhFetchJSON(u.json);
+  if (!_mhShared) _mhShared = Promise.all([mhFetchJSON('data/albums.json'), mhFetchJSON('data/heard.json')]);
+  return _mhShared.then(([albums, heard]) => {{
+    const s = new Set(heard[u.user] || []);
+    return albums.map((a, i) => Object.assign({{}}, a, {{heard: s.has(i)}}));
+  }});
+}}
 
 function thumbUrl(url) {{
   if (!url) return url;
@@ -4092,8 +4161,7 @@ function loadUserData(username) {{
   }});
   document.getElementById('search').value = '';
   updateMobStatsBar();
-  fetch(u.json)
-    .then(r => {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
+  mhFetchUserAlbums(u)
     .then(data => {{
       ALBUMS = data;
       buildGrid();
@@ -4121,8 +4189,8 @@ function loadRecoData() {{
   if (others.length === 0) {{ recoLoaded = true; applyFilters(); return; }}
   let pending = others.length;
   others.forEach(u => {{
-    fetch(u.json)
-      .then(r => r.ok ? r.json() : [])
+    mhFetchUserAlbums(u)
+      .catch(() => [])
       .then(data => {{ data.forEach(a => {{ if (a.heard && a.mbid) RECO_SET.add(a.mbid); }}); }})
       .catch(() => {{}})
       .finally(() => {{ if (--pending === 0) {{ recoLoaded = true; applyFilters(); }} }});
@@ -4960,7 +5028,28 @@ def mh_get_users(mh_conn: sqlite3.Connection) -> list[str]:
     return [r[0] for r in rows]
 
 
+_USER_ALBUMS_CACHE: dict[tuple, set] = {}
+_USER_ALBUMS_LOCK = threading.Lock()
+
+
 def mh_get_user_albums(scrobbles_conn: sqlite3.Connection, user: str) -> set[tuple]:
+    """Memorizado por (fichero de DB, usuario): la DB de scrobbles no cambia
+    durante una ejecución y se pedía una vez por colección (miles de veces)."""
+    try:
+        db_file = scrobbles_conn.execute("PRAGMA database_list").fetchone()[2]
+    except Exception:
+        db_file = ""
+    key = (db_file, user)
+    if db_file and key in _USER_ALBUMS_CACHE:
+        return _USER_ALBUMS_CACHE[key]
+    res = _mh_get_user_albums_uncached(scrobbles_conn, user)
+    if db_file:
+        with _USER_ALBUMS_LOCK:
+            _USER_ALBUMS_CACHE[key] = res
+    return res
+
+
+def _mh_get_user_albums_uncached(scrobbles_conn: sqlite3.Connection, user: str) -> set[tuple]:
     """
     Devuelve set de (norm_artist, norm_album) escuchados por user.
     Compatible con schema old (tabla scrobbles con user TEXT) y
@@ -5079,6 +5168,31 @@ def mh_load_collection(mh_conn: sqlite3.Connection,
         albums.append(rd)
 
     return albums
+
+
+def mh_write_collection_data(data_dir: Path, users_albums: dict) -> None:
+    """
+    Escribe los datos de una colección en formato compartido:
+      data/albums.json — lista de álbumes (sin 'heard'), una sola vez
+      data/heard.json  — {usuario: [índices en albums.json escuchados]}
+    `users_albums`: {usuario: [dicts de álbum con 'heard']}, todos con el mismo
+    orden de álbumes. Borra los antiguos data/<usuario>.json (copias completas).
+    """
+    data_dir.mkdir(parents=True, exist_ok=True)
+    base, heard = None, {}
+    for user, albums_data in users_albums.items():
+        if base is None:
+            base = [{k: v for k, v in a.items() if k != "heard"} for a in albums_data]
+        heard[user] = [i for i, a in enumerate(albums_data) if a.get("heard")]
+    if base is None:
+        return
+    dump = lambda o: json.dumps(o, ensure_ascii=False, separators=(",", ":"))
+    (data_dir / "albums.json").write_text(dump(base), encoding="utf-8")
+    (data_dir / "heard.json").write_text(dump(heard), encoding="utf-8")
+    for user in users_albums:
+        old = data_dir / (re.sub(r"[^a-z0-9]", "_", user.lower()) + ".json")
+        if old.name not in ("albums.json", "heard.json"):
+            old.unlink(missing_ok=True)
 
 
 def mh_album_to_json(album: dict, heard: bool) -> dict:
@@ -6067,25 +6181,19 @@ def _regen_one_collection(mh_conn, scrobbles_conn, root_dir: Path,
 
         heard_count = sum(1 for a in albums_data if a["heard"])
         pct         = round(heard_count / len(albums_data) * 100, 1) if albums_data else 0
-        safe_user   = re.sub(r"[^a-z0-9]", "_", user.lower())
-        json_fname  = f"{safe_user}.json"
-        fname       = f"user_{safe_user}.html"
-
-        (data_dir / json_fname).write_text(
-            json.dumps(albums_data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
-        )
         if heard_ids and update_db:
             mh_populate_user_heard(mh_conn, scrobbles_conn, user, heard_ids)
         user_data.append({
             "user": user, "albums_data": albums_data,
-            "fname": fname, "json_fname": json_fname,
             "heard_count": heard_count, "pct": pct,
         })
         print(f"   {user}: {heard_count}/{len(albums_data)} ({pct}%)")
 
+    mh_write_collection_data(data_dir, {d["user"]: d["albums_data"] for d in user_data})
+
     # Build sorted users_index with full data available
     users_index = sorted(
-        [{"user": d["user"], "json_fname": d["json_fname"],
+        [{"user": d["user"],
           "heard": d["heard_count"], "total": len(d["albums_data"]), "pct": d["pct"]}
          for d in user_data],
         key=lambda u: u["pct"], reverse=True,
@@ -6810,6 +6918,7 @@ def main():
 
     users_index = []
     heard_album_ids_by_user: dict[str, list] = {}  # para poblar user_heard
+    users_albums: dict[str, list] = {}
 
     # ── 3. Por cada usuario ───────────────────────────────────────────────────
     for user in users:
@@ -6845,25 +6954,17 @@ def main():
         if mh_conn and heard_ids and not args.index_only:
             mh_populate_user_heard(mh_conn, scrobbles_conn, user, heard_ids)
 
-        # Guardar JSON por usuario
-        safe_user = re.sub(r"[^a-z0-9]", "_", user.lower())
-        data_dir  = out_dir / "data"
-        data_dir.mkdir(exist_ok=True)
-        json_fname = f"{safe_user}.json"
-        (data_dir / json_fname).write_text(
-            json.dumps(albums_data, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8"
-        )
-
-        print(f"   💾 {data_dir / json_fname}")
+        users_albums[user] = albums_data
 
         users_index.append({
             "user":      user,
-            "json_fname": json_fname,
             "heard":     heard_count,
             "total":     len(albums_data),
             "pct":       pct,
         })
+
+    mh_write_collection_data(out_dir / "data", users_albums)
+    print(f"   💾 {out_dir / 'data'}/albums.json + heard.json")
 
     # ── 4. Collection index ───────────────────────────────────────────────────
     users_index.sort(key=lambda u: u["pct"], reverse=True)
