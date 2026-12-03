@@ -1146,7 +1146,7 @@ def mh_aoty_fetch_covers(mh_conn: sqlite3.Connection, albums: list[dict],
                 "api_key": api_key, "format": "json",
             })
             req = urllib.request.Request(
-                f"https://ws.audioscrobbler.com/2.0/?{params}",
+                os.environ.get("LASTFM_API_URL", "http://192.168.1.133:8770/2.0/") + f"?{params}",
                 headers={"User-Agent": "AOTYTracker/1.0"},
             )
             with urllib.request.urlopen(req, timeout=10) as r:
@@ -1266,7 +1266,7 @@ def aoty_fetch_covers(albums: list[dict], cache_dir: Path,
                 "api_key": api_key, "format": "json",
             })
             req = urllib.request.Request(
-                f"https://ws.audioscrobbler.com/2.0/?{params}",
+                os.environ.get("LASTFM_API_URL", "http://192.168.1.133:8770/2.0/") + f"?{params}",
                 headers={"User-Agent": "AOTYTracker/1.0"},
             )
             with urllib.request.urlopen(req, timeout=10) as r:

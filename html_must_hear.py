@@ -24,6 +24,41 @@ def _try_import(mod):
     except ImportError:
         return None
 
+# Last.fm cerró su API gratuita (dic 2026: error 33 «Pro Required»). Las llamadas van al
+# proxy lastfm_compat (misma API 2.0 sobre MusicBrainz/ListenBrainz/Wikipedia) en pepecono.
+LASTFM_API_URL = os.environ.get("LASTFM_API_URL", "http://192.168.1.133:8770/2.0/")
+
+
+class _LfmCompatNetwork:
+    """Lo poco de pylast que se usa aquí (wiki de disco y bio de artista), sobre
+    LASTFM_API_URL. pylast no sirve: fuerza https://ws.audioscrobbler.com."""
+
+    def __init__(self, api_key="", api_secret=""):
+        self.api_key = api_key
+
+    def _get(self, **params):
+        params.update(api_key=self.api_key or "x", format="json", lang="en")
+        url = LASTFM_API_URL + "?" + urllib.parse.urlencode(params)
+        with urllib.request.urlopen(url, timeout=60) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def get_album(self, artist, title):
+        net = self
+        class _A:
+            def get_wiki_summary(self):
+                d = net._get(method="album.getinfo", artist=artist, album=title)
+                return ((d.get("album") or {}).get("wiki") or {}).get("summary", "")
+        return _A()
+
+    def get_artist(self, artist):
+        net = self
+        class _R:
+            def get_bio_summary(self):
+                d = net._get(method="artist.getinfo", artist=artist)
+                return ((d.get("artist") or {}).get("bio") or {}).get("summary", "")
+        return _R()
+
+
 # ── CONFIG ────────────────────────────────────────────────────────────────────
 DEFAULT_SERIES = "https://musicbrainz.org/series/4bc2a338-e1d8-4546-8a61-640da8aaf888"
 UA = "Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0"
@@ -348,12 +383,8 @@ def fetch_album_info_lastfm(albums: list, cache_file: Path,
         cached = {}
         missing = albums
 
-    pylast = _try_import("pylast")
-    if not pylast:
-        print("  ⚠ pylast no disponible. Instala con: pip install pylast --break-system-packages")
-        return cached
 
-    network = pylast.LastFMNetwork(api_key=api_key, api_secret=api_secret)
+    network = _LfmCompatNetwork(api_key=api_key, api_secret=api_secret)
     print(f"  🎙 Obteniendo info Last.fm + MusicBrainz de {len(missing)} álbumes...")
 
     for i, album in enumerate(missing):
@@ -2065,12 +2096,7 @@ def scaruffi_enrich_albums(albums: list, cache_dir: Path,
     # Migrate legacy entries
     cached = {k: _migrate_desc_entry(v) for k, v in raw_cached.items()}
 
-    pylast  = None
-    network = None
-    if lfm_key and lfm_secret:
-        pylast = _try_import("pylast")
-        if pylast:
-            network = pylast.LastFMNetwork(api_key=lfm_key, api_secret=lfm_secret)
+    network = _LfmCompatNetwork(api_key=lfm_key, api_secret=lfm_secret)
 
     changed = False
     for album in albums:
@@ -2695,22 +2721,40 @@ function openPanel(a, cardEl) {{
 async function fetchBio(artist, title, mbid) {{
   const bioEl = document.getElementById('p-bio');
   if (!bioEl) return;
-  const KEY = 'c9b21e5a749e4f279b6cdce9d5b3a7b3';
-  const clean = t => t.replace(/<a href="[^"]*last\\.fm[^"]*"[^>]*>[^<]*<\\/a>/g,'').replace(/<[^>]+>/g,'').replace(/ {{2,}}/g,' ').trim().slice(0,800);
+  // Last.fm cerró su API gratuita (dic 2026): textos de Wikipedia vía MusicBrainz + Wikidata
+  const MB = 'https://musicbrainz.org/ws/2/';
+  const esc = s => s.replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c]));
+  const getJ = u => fetch(u).then(r => r.ok ? r.json() : null).catch(() => null);
+  const qid = rels => {{ const r = (rels||[]).find(r => r.type === 'wikidata'); return r ? r.url.resource.split('/').pop() : ''; }};
+  const wiki = async q => {{
+    if (!q) return '';
+    const wd = await getJ('https://www.wikidata.org/w/api.php?action=wbgetentities&props=sitelinks&sitefilter=enwiki&format=json&origin=*&ids='+q);
+    const t = wd?.entities?.[q]?.sitelinks?.enwiki?.title;
+    if (!t) return '';
+    const s = await getJ('https://en.wikipedia.org/api/rest_v1/page/summary/'+encodeURIComponent(t.replace(/ /g,'_')));
+    return (s?.extract||'').trim().slice(0,800);
+  }};
+  const block = (cls, label, text) => '<div class="desc-block"><div class="desc-source-label '+cls+'">'+label+'</div><div class="desc-source-text">'+esc(text)+'</div></div>';
   const blocks = [];
   try {{
-    const d  = await fetch('https://ws.audioscrobbler.com/2.0/?method=album.getinfo&artist='+encodeURIComponent(artist)+'&album='+encodeURIComponent(title)+'&format=json&api_key='+KEY).then(r=>r.json());
-    const wiki = clean(d?.album?.wiki?.summary||d?.album?.wiki?.content||'');
-    if (wiki.length>40) blocks.push('<div class="desc-block"><div class="desc-source-label lfm">💿 Album \u00b7 Last.fm</div><div class="desc-source-text">'+wiki+'</div></div>');
-    const d2 = await fetch('https://ws.audioscrobbler.com/2.0/?method=artist.getinfo&artist='+encodeURIComponent(artist)+'&format=json&api_key='+KEY).then(r=>r.json());
-    const bio = clean(d2?.artist?.bio?.summary||'');
-    if (bio.length>40) blocks.push('<div class="desc-block"><div class="desc-source-label artist">🎙 Artist \u00b7 Last.fm</div><div class="desc-source-text">'+bio+'</div></div>');
-  }} catch(e) {{}}
-  try {{
-    if (mbid) {{
-      const mb  = await fetch('https://musicbrainz.org/ws/2/release-group/'+mbid+'?inc=annotation&fmt=json').then(r=>r.json());
-      const ann = (mb?.annotation?.text||'').trim();
-      if (ann.length>20) blocks.push('<div class="desc-block"><div class="desc-source-label mb">💿 Album \u00b7 MusicBrainz</div><div class="desc-source-text">'+ann.slice(0,800)+'</div></div>');
+    const inc = '?inc=annotation+url-rels+artist-credits&fmt=json';
+    let rg = mbid ? await getJ(MB+'release-group/'+mbid+inc) : null;
+    if (!rg) {{
+      const q = 'releasegroup:"'+title.replace(/"/g,'')+'" AND artist:"'+artist.replace(/"/g,'')+'"';
+      const hit = ((await getJ(MB+'release-group/?limit=1&fmt=json&query='+encodeURIComponent(q)))||{{}})['release-groups']?.[0];
+      if (hit && hit.score >= 90) rg = await getJ(MB+'release-group/'+hit.id+inc);
+    }}
+    if (rg) {{
+      const albumTxt = await wiki(qid(rg.relations));
+      if (albumTxt.length>40) blocks.push(block('lfm', '💿 Album · Wikipedia', albumTxt));
+      const aid = rg['artist-credit']?.[0]?.artist?.id;
+      if (aid) {{
+        const ar = await getJ(MB+'artist/'+aid+'?inc=url-rels&fmt=json');
+        const bio = await wiki(qid(ar?.relations));
+        if (bio.length>40) blocks.push(block('artist', '🎙 Artist · Wikipedia', bio));
+      }}
+      const ann = (rg.annotation||'').trim();
+      if (ann.length>20) blocks.push(block('mb', '💿 Album · MusicBrainz', ann.slice(0,800)));
     }}
   }} catch(e) {{}}
   if (bioEl) bioEl.innerHTML = blocks.length ? blocks.join('') : 'No info available.';
@@ -2961,7 +3005,7 @@ def scaruffi_fetch_covers(albums_all: list, cache_dir: Path,
                     "api_key": api_key, "format": "json"
                 })
                 req = urllib.request.Request(
-                    f"https://ws.audioscrobbler.com/2.0/?{params}",
+                    f"{LASTFM_API_URL}?{params}",
                     headers={"User-Agent": "ScaruffiTracker/1.0"}
                 )
                 with urllib.request.urlopen(req, timeout=10) as r:
@@ -5311,7 +5355,7 @@ def mh_fetch_covers(mh_conn: sqlite3.Connection, albums: list,
                     "autocorrect": 1,
                 })
                 req = urllib.request.Request(
-                    f"https://ws.audioscrobbler.com/2.0/?{params}",
+                    f"{LASTFM_API_URL}?{params}",
                     headers={"User-Agent": UA}
                 )
                 with urllib.request.urlopen(req, timeout=10) as r:
@@ -5568,10 +5612,6 @@ def mh_global_fetch_lastfm(mh_conn: sqlite3.Connection,
     that are missing at least one description field.
     If album_ids is given, only those albums are processed (targeted mode).
     Persiste directamente en album_metadata usando mh_save_fetched_data."""
-    pylast = _try_import("pylast")
-    if not pylast:
-        print("  ⚠ pylast no disponible. Instala con: pip install pylast --break-system-packages")
-        return
 
     # Álbumes con algún campo de descripción vacío
     if album_ids:
@@ -5620,7 +5660,7 @@ def mh_global_fetch_lastfm(mh_conn: sqlite3.Connection,
     DESC_FIELDS = ("desc_lfm_album", "desc_lfm_artist", "desc_mb_album", "desc_mb_artist")
 
     try:
-        network = pylast.LastFMNetwork(api_key=api_key, api_secret=api_secret)
+        network = _LfmCompatNetwork(api_key=api_key, api_secret=api_secret)
     except Exception as e:
         print(f"  ❌ Error conectando con Last.fm: {e}")
         return

@@ -64,7 +64,7 @@ def get_db():
 # ── Last.fm API ────────────────────────────────────────────────────────────────
 
 def lfm_get(method: str, params: dict) -> dict:
-    base = "https://ws.audioscrobbler.com/2.0/"
+    base = os.environ.get("LASTFM_API_URL", "http://192.168.1.133:8770/2.0/")
     params = {**params, "method": method, "api_key": LFM_API_KEY, "format": "json"}
     url = base + "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers={"User-Agent": "mustlisten/1.0"})

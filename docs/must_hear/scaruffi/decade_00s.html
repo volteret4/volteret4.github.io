@@ -544,22 +544,40 @@ function openPanel(a, cardEl) {
 async function fetchBio(artist, title, mbid) {
   const bioEl = document.getElementById('p-bio');
   if (!bioEl) return;
-  const KEY = 'c9b21e5a749e4f279b6cdce9d5b3a7b3';
-  const clean = t => t.replace(/<a href="[^"]*last\.fm[^"]*"[^>]*>[^<]*<\/a>/g,'').replace(/<[^>]+>/g,'').replace(/ {2,}/g,' ').trim().slice(0,800);
+  // Last.fm cerró su API gratuita (dic 2026): textos de Wikipedia vía MusicBrainz + Wikidata
+  const MB = 'https://musicbrainz.org/ws/2/';
+  const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const getJ = u => fetch(u).then(r => r.ok ? r.json() : null).catch(() => null);
+  const qid = rels => { const r = (rels||[]).find(r => r.type === 'wikidata'); return r ? r.url.resource.split('/').pop() : ''; };
+  const wiki = async q => {
+    if (!q) return '';
+    const wd = await getJ('https://www.wikidata.org/w/api.php?action=wbgetentities&props=sitelinks&sitefilter=enwiki&format=json&origin=*&ids='+q);
+    const t = wd?.entities?.[q]?.sitelinks?.enwiki?.title;
+    if (!t) return '';
+    const s = await getJ('https://en.wikipedia.org/api/rest_v1/page/summary/'+encodeURIComponent(t.replace(/ /g,'_')));
+    return (s?.extract||'').trim().slice(0,800);
+  };
+  const block = (cls, label, text) => '<div class="desc-block"><div class="desc-source-label '+cls+'">'+label+'</div><div class="desc-source-text">'+esc(text)+'</div></div>';
   const blocks = [];
   try {
-    const d  = await fetch('https://ws.audioscrobbler.com/2.0/?method=album.getinfo&artist='+encodeURIComponent(artist)+'&album='+encodeURIComponent(title)+'&format=json&api_key='+KEY).then(r=>r.json());
-    const wiki = clean(d?.album?.wiki?.summary||d?.album?.wiki?.content||'');
-    if (wiki.length>40) blocks.push('<div class="desc-block"><div class="desc-source-label lfm">💿 Album · Last.fm</div><div class="desc-source-text">'+wiki+'</div></div>');
-    const d2 = await fetch('https://ws.audioscrobbler.com/2.0/?method=artist.getinfo&artist='+encodeURIComponent(artist)+'&format=json&api_key='+KEY).then(r=>r.json());
-    const bio = clean(d2?.artist?.bio?.summary||'');
-    if (bio.length>40) blocks.push('<div class="desc-block"><div class="desc-source-label artist">🎙 Artist · Last.fm</div><div class="desc-source-text">'+bio+'</div></div>');
-  } catch(e) {}
-  try {
-    if (mbid) {
-      const mb  = await fetch('https://musicbrainz.org/ws/2/release-group/'+mbid+'?inc=annotation&fmt=json').then(r=>r.json());
-      const ann = (mb?.annotation?.text||'').trim();
-      if (ann.length>20) blocks.push('<div class="desc-block"><div class="desc-source-label mb">💿 Album · MusicBrainz</div><div class="desc-source-text">'+ann.slice(0,800)+'</div></div>');
+    const inc = '?inc=annotation+url-rels+artist-credits&fmt=json';
+    let rg = mbid ? await getJ(MB+'release-group/'+mbid+inc) : null;
+    if (!rg) {
+      const q = 'releasegroup:"'+title.replace(/"/g,'')+'" AND artist:"'+artist.replace(/"/g,'')+'"';
+      const hit = ((await getJ(MB+'release-group/?limit=1&fmt=json&query='+encodeURIComponent(q)))||{})['release-groups']?.[0];
+      if (hit && hit.score >= 90) rg = await getJ(MB+'release-group/'+hit.id+inc);
+    }
+    if (rg) {
+      const albumTxt = await wiki(qid(rg.relations));
+      if (albumTxt.length>40) blocks.push(block('lfm', '💿 Album · Wikipedia', albumTxt));
+      const aid = rg['artist-credit']?.[0]?.artist?.id;
+      if (aid) {
+        const ar = await getJ(MB+'artist/'+aid+'?inc=url-rels&fmt=json');
+        const bio = await wiki(qid(ar?.relations));
+        if (bio.length>40) blocks.push(block('artist', '🎙 Artist · Wikipedia', bio));
+      }
+      const ann = (rg.annotation||'').trim();
+      if (ann.length>20) blocks.push(block('mb', '💿 Album · MusicBrainz', ann.slice(0,800)));
     }
   } catch(e) {}
   if (bioEl) bioEl.innerHTML = blocks.length ? blocks.join('') : 'No info available.';

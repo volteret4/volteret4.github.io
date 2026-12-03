@@ -264,7 +264,7 @@ class ApiClient:
 
 class LastFMClient(ApiClient):
     def __init__(self, api_key: str, proxy_manager=None, debug_mode=False):
-        super().__init__("https://ws.audioscrobbler.com/2.0/", 0.2, proxy_manager, debug_mode)
+        super().__init__(os.environ.get("LASTFM_API_URL", "http://192.168.1.133:8770/2.0/"), 0.2, proxy_manager, debug_mode)
         self.api_key = api_key
 
     def get_user_scrobbles(self, username, limit=200, from_timestamp=None,
