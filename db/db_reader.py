@@ -22,6 +22,14 @@ _DEFAULT_DB = "db/lastfm_cache_rym_new_normalized.db"
 
 # ── Helpers ────────────────────────────────────────────────────────────────
 
+def _pair_plays(user_set: dict, other_set: dict) -> dict:
+    """Coincidencias con la forma del schema antiguo:
+    {clave: {user_plays, other_plays, total_plays}}."""
+    return {k: {"user_plays": v, "other_plays": other_set[k],
+                "total_plays": v + other_set[k]}
+            for k, v in user_set.items() if k in other_set}
+
+
 def _user_table(username: str) -> str:
     """Nombre de la tabla de scrobbles para un usuario (mismo criterio que update_database.py)."""
     safe = re.sub(r'[^a-z0-9]', '_', username.lower()).strip('_')
@@ -976,8 +984,9 @@ class NormalizedDB:
             if other == user:
                 continue
             other_artists = self._get_user_artist_set(other, from_ts, to_ts)
-            common = {a: user_artists[a] for a in user_artists if a in other_artists}
-            result[other] = common
+            common = _pair_plays(user_artists, other_artists)
+            if common:
+                result[other] = common
         return result
 
     def _get_user_album_set(self, user: str, from_ts: int, to_ts: int) -> Dict[str, int]:
@@ -1004,7 +1013,9 @@ class NormalizedDB:
             if other == user:
                 continue
             other_set = self._get_user_album_set(other, from_ts, to_ts)
-            result[other] = {k: user_set[k] for k in user_set if k in other_set}
+            common = _pair_plays(user_set, other_set)
+            if common:
+                result[other] = common
         return result
 
     def _get_user_track_set(self, user: str, from_ts: int, to_ts: int) -> Dict[str, int]:
@@ -1031,7 +1042,9 @@ class NormalizedDB:
             if other == user:
                 continue
             other_set = self._get_user_track_set(other, from_ts, to_ts)
-            result[other] = {k: user_set[k] for k in user_set if k in other_set}
+            common = _pair_plays(user_set, other_set)
+            if common:
+                result[other] = common
         return result
 
     def _get_user_genre_set(self, user: str, from_ts: int, to_ts: int) -> Dict[str, int]:
@@ -1050,7 +1063,9 @@ class NormalizedDB:
             if other == user:
                 continue
             other_set = self._get_user_genre_set(other, from_ts, to_ts)
-            result[other] = {k: user_set[k] for k in user_set if k in other_set}
+            common = _pair_plays(user_set, other_set)
+            if common:
+                result[other] = common
         return result
 
     def _get_user_label_set(self, user: str, from_ts: int, to_ts: int) -> Dict[str, int]:
@@ -1068,7 +1083,9 @@ class NormalizedDB:
             if other == user:
                 continue
             other_set = self._get_user_label_set(other, from_ts, to_ts)
-            result[other] = {k: user_set[k] for k in user_set if k in other_set}
+            common = _pair_plays(user_set, other_set)
+            if common:
+                result[other] = common
         return result
 
     def _get_user_year_set(self, user: str, from_ts: int, to_ts: int) -> Dict[str, int]:
@@ -1095,7 +1112,9 @@ class NormalizedDB:
             if other == user:
                 continue
             other_set = self._get_user_year_set(other, from_ts, to_ts)
-            result[other] = {k: user_set[k] for k in user_set if k in other_set}
+            common = _pair_plays(user_set, other_set)
+            if common:
+                result[other] = common
         return result
 
     def get_common_album_release_years_with_users(
@@ -1162,7 +1181,7 @@ class NormalizedDB:
         result = {}
         for user in users:
             top = self.get_top_artists(user, from_ts, to_ts, limit)
-            result[user] = [{"artist": a, "plays": p} for a, p in top]
+            result[user] = [{"artist": a, "name": a, "plays": p} for a, p in top]
         return result
 
     def get_top_artists_by_days(
@@ -1177,13 +1196,15 @@ class NormalizedDB:
             tbl = _user_table(user)
             rows = self.conn.execute(f"""
                 SELECT ar.name AS artist,
-                       COUNT(DISTINCT date(timestamp, 'unixepoch')) AS days
+                       COUNT(DISTINCT date(timestamp, 'unixepoch')) AS days,
+                       COUNT(*) AS plays
                 FROM {tbl} s
                 JOIN artists ar ON ar.id = s.artist_id
                 WHERE s.timestamp BETWEEN ? AND ?
                 GROUP BY s.artist_id ORDER BY days DESC LIMIT ?
             """, (from_ts, to_ts, limit)).fetchall()
-            result[user] = [{"artist": r["artist"], "days": r["days"]} for r in rows]
+            result[user] = [{"artist": r["artist"], "name": r["artist"],
+                             "days": r["days"], "plays": r["plays"]} for r in rows]
         return result
 
     def get_top_artists_by_track_count(
@@ -1198,13 +1219,15 @@ class NormalizedDB:
             tbl = _user_table(user)
             rows = self.conn.execute(f"""
                 SELECT ar.name AS artist,
-                       COUNT(DISTINCT s.track_id) AS track_count
+                       COUNT(DISTINCT s.track_id) AS track_count,
+                       COUNT(*) AS plays
                 FROM {tbl} s
                 JOIN artists ar ON ar.id = s.artist_id
                 WHERE s.track_id IS NOT NULL AND s.timestamp BETWEEN ? AND ?
                 GROUP BY s.artist_id ORDER BY track_count DESC LIMIT ?
             """, (from_ts, to_ts, limit)).fetchall()
-            result[user] = [{"artist": r["artist"], "track_count": r["track_count"]}
+            result[user] = [{"artist": r["artist"], "name": r["artist"],
+                             "track_count": r["track_count"], "plays": r["plays"]}
                             for r in rows]
         return result
 
@@ -1220,14 +1243,16 @@ class NormalizedDB:
             tbl = _user_table(user)
             rows = self.conn.execute(f"""
                 SELECT ar.name AS artist,
-                       COUNT(DISTINCT date(s.timestamp, 'unixepoch')) AS days
+                       COUNT(DISTINCT date(s.timestamp, 'unixepoch')) AS days,
+                       COUNT(*) AS plays
                 FROM {tbl} s
                 JOIN artists ar ON ar.id = s.artist_id
                 WHERE s.timestamp BETWEEN ? AND ?
                 GROUP BY s.artist_id ORDER BY days DESC LIMIT ?
             """, (from_ts, to_ts, limit)).fetchall()
-            result[user] = [{"artist": r["artist"], "max_streak": r["days"],
-                             "streak_days": r["days"]} for r in rows]
+            result[user] = [{"artist": r["artist"], "name": r["artist"],
+                             "max_streak": r["days"], "streak_days": r["days"],
+                             "total_days": r["days"], "plays": r["plays"]} for r in rows]
         return result
 
     def get_user_individual_evolution_data(

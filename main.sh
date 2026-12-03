@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-python="${HOME}/Scripts/python_venv/bin/python3"
+python="${HOME}/.local/share/venvs/rym_lastfm/bin/python3"
 
 run_years_back() {
     local script="$1"

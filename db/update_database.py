@@ -1233,7 +1233,8 @@ class MultithreadedLastFMUpdater:
 
     def update_user_scrobbles_complete(self, username: str,
                                         download_all: bool = False,
-                                        backfill: bool = False):
+                                        backfill: bool = False,
+                                        since_ts: int | None = None):
         print(f"\n👤 {username}")
 
         lastfm, _, _ = self._create_worker_clients()
@@ -1255,6 +1256,10 @@ class MultithreadedLastFMUpdater:
                     print(f"   Último scrobble: {datetime.fromtimestamp(last_ts)}")
             else:
                 print(f"   Primera sincronización completa")
+        if since_ts is not None:
+            # Re-descarga desde una fecha (rellena huecos; INSERT OR IGNORE evita duplicados)
+            from_timestamp = since_ts
+            print(f"   Re-descargando desde: {datetime.fromtimestamp(since_ts)}")
 
         init = lastfm.get_user_scrobbles(username, limit=1,
                                           from_timestamp=from_timestamp, page=1)
@@ -1275,12 +1280,23 @@ class MultithreadedLastFMUpdater:
         new_scrobbles = 0
         empty_streak  = 0
         processed     = 0
+        lost_pages    = []
 
         while page <= total_pages:
-            data = lastfm.get_user_scrobbles(
-                username, limit=per_page,
-                from_timestamp=from_timestamp, page=page
-            )
+            # Reintentos: antes una página fallida se saltaba en silencio
+            # (perdía los scrobbles más antiguos del tramo, p. ej. la última página)
+            data = None
+            for attempt in range(4):
+                if attempt:
+                    time.sleep(3 * attempt)
+                data = lastfm.get_user_scrobbles(
+                    username, limit=per_page,
+                    from_timestamp=from_timestamp, page=page
+                )
+                if data and 'track' in data.get('recenttracks', {}):
+                    break
+            if not data or 'recenttracks' not in data or 'track' not in data['recenttracks']:
+                lost_pages.append(page)
             if not data or 'recenttracks' not in data:
                 empty_streak += 1
                 if empty_streak >= 5:
@@ -1359,11 +1375,14 @@ class MultithreadedLastFMUpdater:
 
         self.db.force_commit()
         print(f"   ✅ {new_scrobbles} nuevos scrobbles — {processed} páginas")
+        if lost_pages:
+            print(f"   ⚠ {len(lost_pages)} páginas sin datos tras reintentos: {lost_pages} "
+                  f"— repite con --since para rellenar el hueco")
 
     # ── Main run ──────────────────────────────────────────────────────────────
 
     def run(self, download_all=False, backfill=False,
-            enrich_only=False, limit=1000):
+            enrich_only=False, limit=1000, since_ts=None, no_enrich=False):
         print("=" * 60)
         print("🚀 ACTUALIZADOR LAST.FM — SCHEMA NORMALIZADO v1")
         print("   (Una tabla por usuario: scrobbles_<username>)")
@@ -1378,8 +1397,9 @@ class MultithreadedLastFMUpdater:
                 self.enrich_entities_parallel(limit=limit)
             else:
                 for user in self.users:
-                    self.update_user_scrobbles_complete(user, download_all, backfill)
-                self.enrich_entities_parallel(limit=limit)
+                    self.update_user_scrobbles_complete(user, download_all, backfill, since_ts)
+                if not no_enrich:
+                    self.enrich_entities_parallel(limit=limit)
 
             elapsed = time.time() - start
             print("\n" + "=" * 60)
@@ -1419,7 +1439,15 @@ def main():
                         help='Usar proxies (configura en .env)')
     parser.add_argument('--debug',    action='store_true',
                         help='Logging detallado')
+    parser.add_argument('--since',    default=None, metavar='YYYY-MM-DD',
+                        help='Re-descargar scrobbles desde esta fecha (rellena huecos)')
+    parser.add_argument('--no-enrich', dest='no_enrich', action='store_true',
+                        help='Solo descargar scrobbles, sin enriquecer entidades')
+    parser.add_argument('--users',    nargs='*', default=None,
+                        help='Limitar a estos usuarios')
     args = parser.parse_args()
+    since_ts = (int(datetime.strptime(args.since, '%Y-%m-%d').timestamp())
+                if args.since else None)
 
     if args.all and args.backfill:
         print("❌ --all y --backfill son mutuamente excluyentes")
@@ -1438,11 +1466,15 @@ def main():
             use_proxies=args.proxied,
             max_workers=args.workers,
         )
+        if args.users:
+            updater.users = args.users
         updater.run(
             download_all=args.all,
             backfill=args.backfill,
             enrich_only=args.enrich,
             limit=args.limit,
+            since_ts=since_ts,
+            no_enrich=args.no_enrich,
         )
     except KeyboardInterrupt:
         print("\n⚠️  Interrumpido")
