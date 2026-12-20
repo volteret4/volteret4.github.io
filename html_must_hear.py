@@ -166,7 +166,7 @@ def _resolve_release_to_rg(release_mbid: str) -> str:
             "User-Agent": "MustHearAlbums/1.0 (https://github.com/musthear)",
             "Accept": "application/json",
         })
-        with urllib.request.urlopen(req, timeout=300) as r:
+        with urllib.request.urlopen(req, timeout=600) as r:
             data = json.loads(r.read())
         return data.get("release-group", {}).get("id", "")
     except Exception:
@@ -329,7 +329,7 @@ def _fetch_mb_annotation(mbid: str, entity: str = "release-group") -> str:
             "User-Agent": "MustHearAlbums/1.0 (https://github.com/musthear)",
             "Accept": "application/json",
         })
-        with urllib.request.urlopen(req, timeout=300) as r:
+        with urllib.request.urlopen(req, timeout=600) as r:
             data = json.loads(r.read())
         ann = data.get("annotation") or {}
         text = ann.get("text", "") if isinstance(ann, dict) else str(ann)
@@ -348,7 +348,7 @@ def _fetch_mb_artist_mbid(artist_name: str) -> str:
             "User-Agent": "MustHearAlbums/1.0 (https://github.com/musthear)",
             "Accept": "application/json",
         })
-        with urllib.request.urlopen(req, timeout=300) as r:
+        with urllib.request.urlopen(req, timeout=600) as r:
             data = json.loads(r.read())
         artists = data.get("artists", [])
         return artists[0].get("id", "") if artists else ""
@@ -935,7 +935,7 @@ def fetch_genres_musicbrainz(albums: list, cache_file: Path) -> dict:
                 "User-Agent": "MustHearAlbums/1.0 (https://github.com/musthear)",
                 "Accept": "application/json",
             })
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with urllib.request.urlopen(req, timeout=600) as r:
                 data = json.loads(r.read())
             genres = [
                 g["name"].lower() for g in data.get("genres", [])
@@ -2136,7 +2136,7 @@ def scaruffi_enrich_albums(albums: list, cache_dir: Path,
                     f"{MB_WS}/release-group?query={q}&limit=1&fmt=json",
                     headers={"User-Agent": "ScaruffiTracker/1.0", "Accept": "application/json"}
                 )
-                with urllib.request.urlopen(req, timeout=300) as r:
+                with urllib.request.urlopen(req, timeout=600) as r:
                     data = json.loads(r.read())
                 rgs = data.get("release-groups", [])
                 if rgs:
@@ -2154,7 +2154,7 @@ def scaruffi_enrich_albums(albums: list, cache_dir: Path,
                     f"{MB_WS}/release-group/{entry['mbid']}?inc=genres&fmt=json",
                     headers={"User-Agent": "ScaruffiTracker/1.0", "Accept": "application/json"}
                 )
-                with urllib.request.urlopen(req, timeout=300) as r:
+                with urllib.request.urlopen(req, timeout=600) as r:
                     data = json.loads(r.read())
                 glist = [
                     (g["name"].lower(), g.get("count", 1))
@@ -5709,7 +5709,7 @@ def mh_global_fetch_lastfm(mh_conn: sqlite3.Connection,
             try:
                 url = f"{MB_WS}/release-group/{mbid}?inc=annotation&fmt=json"
                 req = urllib.request.Request(url, headers={"User-Agent": "MustHearScraper/1.0"})
-                with urllib.request.urlopen(req, timeout=300) as r:
+                with urllib.request.urlopen(req, timeout=600) as r:
                     data = json.loads(r.read())
                 ann = (data.get("annotation") or "").strip()
                 if ann and len(ann) > 40:
@@ -5725,7 +5725,7 @@ def mh_global_fetch_lastfm(mh_conn: sqlite3.Connection,
                 q   = urllib.parse.quote(f'artist:"{artist}"')
                 url = f"{MB_WS}/artist?query={q}&limit=1&fmt=json"
                 req = urllib.request.Request(url, headers={"User-Agent": "MustHearScraper/1.0"})
-                with urllib.request.urlopen(req, timeout=300) as r:
+                with urllib.request.urlopen(req, timeout=600) as r:
                     data = json.loads(r.read())
                 artists_mb = data.get("artists", [])
                 if artists_mb:
@@ -5733,7 +5733,7 @@ def mh_global_fetch_lastfm(mh_conn: sqlite3.Connection,
                     if ambid:
                         url2 = f"{MB_WS}/artist/{ambid}?inc=annotation&fmt=json"
                         req2 = urllib.request.Request(url2, headers={"User-Agent": "MustHearScraper/1.0"})
-                        with urllib.request.urlopen(req2, timeout=300) as r2:
+                        with urllib.request.urlopen(req2, timeout=600) as r2:
                             data2 = json.loads(r2.read())
                         ann = (data2.get("annotation") or "").strip()
                         if ann and len(ann) > 40:
@@ -6155,7 +6155,7 @@ def mh_global_fetch_genres(mh_conn: sqlite3.Connection) -> None:
                 "User-Agent": "MustHearAlbums/1.0 (https://github.com/musthear)",
                 "Accept": "application/json",
             })
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with urllib.request.urlopen(req, timeout=600) as r:
                 data = json.loads(r.read())
             genres_raw = [
                 (g["name"].lower(), g.get("count", 1))

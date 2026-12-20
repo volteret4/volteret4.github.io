@@ -307,7 +307,7 @@ class MusicBrainzClient(ApiClient):
             'User-Agent': 'LastFM-Database-Updater/2.0 (contact@example.com)'
         })
 
-    def get(self, url, params=None, headers=None, timeout=300):
+    def get(self, url, params=None, headers=None, timeout=600):
         # mb_proxy: la petición puede esperar turno en la cola
         return super().get(url, params, headers, timeout)
 

@@ -88,14 +88,14 @@ def _mb_get(endpoint, params, proxy=None):
         r = _session.get(
             f"{MB_WS}/{endpoint}",
             headers=HEADERS, params={**params, "fmt": "json"},
-            timeout=300, proxies=proxies
+            timeout=600, proxies=proxies
         )
         if r.status_code == 429:
             time.sleep(5)
             r = _session.get(
                 f"{MB_WS}/{endpoint}",
                 headers=HEADERS, params={**params, "fmt": "json"},
-                timeout=300, proxies=proxies
+                timeout=600, proxies=proxies
             )
         return r.json() if r.status_code == 200 else None
     except Exception:

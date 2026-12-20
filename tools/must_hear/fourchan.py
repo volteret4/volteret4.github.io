@@ -283,7 +283,7 @@ def _mb_search(query: str) -> dict:
         req = urllib.request.Request(url, headers={
             "User-Agent": UA, "Accept": "application/json"
         })
-        with urllib.request.urlopen(req, timeout=300) as r:
+        with urllib.request.urlopen(req, timeout=600) as r:
             data = json.loads(r.read())
 
         rgs = data.get("release-groups", [])
