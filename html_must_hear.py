@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from html import unescape
 from pathlib import Path
 from datetime import datetime
+MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 # Reentrant lock for concurrent index writes (update_root_index / update_collection_group_index)
 # RLock needed because update_collection_group_index calls update_root_index
@@ -159,13 +160,13 @@ def parse_page(html: str) -> list[dict]:
 def _resolve_release_to_rg(release_mbid: str) -> str:
     """Fetch a release's release-group MBID from the MB API. Returns '' on failure."""
     try:
-        url = (f"https://musicbrainz.org/ws/2/release/{release_mbid}"
+        url = (f"{MB_WS}/release/{release_mbid}"
                f"?inc=release-groups&fmt=json")
         req = urllib.request.Request(url, headers={
             "User-Agent": "MustHearAlbums/1.0 (https://github.com/musthear)",
             "Accept": "application/json",
         })
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=300) as r:
             data = json.loads(r.read())
         return data.get("release-group", {}).get("id", "")
     except Exception:
@@ -323,12 +324,12 @@ def _fetch_mb_annotation(mbid: str, entity: str = "release-group") -> str:
     if not mbid:
         return ""
     try:
-        url = f"https://musicbrainz.org/ws/2/{entity}/{mbid}?inc=annotation&fmt=json"
+        url = f"{MB_WS}/{entity}/{mbid}?inc=annotation&fmt=json"
         req = urllib.request.Request(url, headers={
             "User-Agent": "MustHearAlbums/1.0 (https://github.com/musthear)",
             "Accept": "application/json",
         })
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=300) as r:
             data = json.loads(r.read())
         ann = data.get("annotation") or {}
         text = ann.get("text", "") if isinstance(ann, dict) else str(ann)
@@ -342,12 +343,12 @@ def _fetch_mb_artist_mbid(artist_name: str) -> str:
     """Search MusicBrainz for an artist MBID by name."""
     try:
         q = urllib.parse.quote(f'artist:"{artist_name}"')
-        url = f"https://musicbrainz.org/ws/2/artist?query={q}&limit=1&fmt=json"
+        url = f"{MB_WS}/artist?query={q}&limit=1&fmt=json"
         req = urllib.request.Request(url, headers={
             "User-Agent": "MustHearAlbums/1.0 (https://github.com/musthear)",
             "Accept": "application/json",
         })
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=300) as r:
             data = json.loads(r.read())
         artists = data.get("artists", [])
         return artists[0].get("id", "") if artists else ""
@@ -928,13 +929,13 @@ def fetch_genres_musicbrainz(albums: list, cache_file: Path) -> dict:
     for i, album in enumerate(missing):
         if i % 50 == 0:
             print(f"    {i}/{len(missing)}...")
-        url = f"https://musicbrainz.org/ws/2/release-group/{album['mbid']}?inc=genres&fmt=json"
+        url = f"{MB_WS}/release-group/{album['mbid']}?inc=genres&fmt=json"
         try:
             req = urllib.request.Request(url, headers={
                 "User-Agent": "MustHearAlbums/1.0 (https://github.com/musthear)",
                 "Accept": "application/json",
             })
-            with urllib.request.urlopen(req, timeout=15) as r:
+            with urllib.request.urlopen(req, timeout=300) as r:
                 data = json.loads(r.read())
             genres = [
                 g["name"].lower() for g in data.get("genres", [])
@@ -2132,10 +2133,10 @@ def scaruffi_enrich_albums(albums: list, cache_dir: Path,
             q = urllib.parse.quote(f'releasegroup:"{album["title"]}" AND artist:"{album["artist"]}"'  )
             try:
                 req = urllib.request.Request(
-                    f"https://musicbrainz.org/ws/2/release-group?query={q}&limit=1&fmt=json",
+                    f"{MB_WS}/release-group?query={q}&limit=1&fmt=json",
                     headers={"User-Agent": "ScaruffiTracker/1.0", "Accept": "application/json"}
                 )
-                with urllib.request.urlopen(req, timeout=15) as r:
+                with urllib.request.urlopen(req, timeout=300) as r:
                     data = json.loads(r.read())
                 rgs = data.get("release-groups", [])
                 if rgs:
@@ -2150,10 +2151,10 @@ def scaruffi_enrich_albums(albums: list, cache_dir: Path,
         if fetch_genres and entry.get("mbid") and not entry.get("genres"):
             try:
                 req = urllib.request.Request(
-                    f"https://musicbrainz.org/ws/2/release-group/{entry['mbid']}?inc=genres&fmt=json",
+                    f"{MB_WS}/release-group/{entry['mbid']}?inc=genres&fmt=json",
                     headers={"User-Agent": "ScaruffiTracker/1.0", "Accept": "application/json"}
                 )
-                with urllib.request.urlopen(req, timeout=15) as r:
+                with urllib.request.urlopen(req, timeout=300) as r:
                     data = json.loads(r.read())
                 glist = [
                     (g["name"].lower(), g.get("count", 1))
@@ -5706,9 +5707,9 @@ def mh_global_fetch_lastfm(mh_conn: sqlite3.Connection,
         # ── MusicBrainz annotation — álbum ──────────────────────────────────
         if not entry["desc_mb_album"] and mbid:
             try:
-                url = f"https://musicbrainz.org/ws/2/release-group/{mbid}?inc=annotation&fmt=json"
+                url = f"{MB_WS}/release-group/{mbid}?inc=annotation&fmt=json"
                 req = urllib.request.Request(url, headers={"User-Agent": "MustHearScraper/1.0"})
-                with urllib.request.urlopen(req, timeout=8) as r:
+                with urllib.request.urlopen(req, timeout=300) as r:
                     data = json.loads(r.read())
                 ann = (data.get("annotation") or "").strip()
                 if ann and len(ann) > 40:
@@ -5722,17 +5723,17 @@ def mh_global_fetch_lastfm(mh_conn: sqlite3.Connection,
             try:
                 # Buscar MBID del artista desde MB
                 q   = urllib.parse.quote(f'artist:"{artist}"')
-                url = f"https://musicbrainz.org/ws/2/artist?query={q}&limit=1&fmt=json"
+                url = f"{MB_WS}/artist?query={q}&limit=1&fmt=json"
                 req = urllib.request.Request(url, headers={"User-Agent": "MustHearScraper/1.0"})
-                with urllib.request.urlopen(req, timeout=8) as r:
+                with urllib.request.urlopen(req, timeout=300) as r:
                     data = json.loads(r.read())
                 artists_mb = data.get("artists", [])
                 if artists_mb:
                     ambid = artists_mb[0].get("id", "")
                     if ambid:
-                        url2 = f"https://musicbrainz.org/ws/2/artist/{ambid}?inc=annotation&fmt=json"
+                        url2 = f"{MB_WS}/artist/{ambid}?inc=annotation&fmt=json"
                         req2 = urllib.request.Request(url2, headers={"User-Agent": "MustHearScraper/1.0"})
-                        with urllib.request.urlopen(req2, timeout=8) as r2:
+                        with urllib.request.urlopen(req2, timeout=300) as r2:
                             data2 = json.loads(r2.read())
                         ann = (data2.get("annotation") or "").strip()
                         if ann and len(ann) > 40:
@@ -6149,12 +6150,12 @@ def mh_global_fetch_genres(mh_conn: sqlite3.Connection) -> None:
         if i % 25 == 0:
             print(f"  {i}/{len(rows)}...")
         try:
-            url = f"https://musicbrainz.org/ws/2/release-group/{mbid}?inc=genres&fmt=json"
+            url = f"{MB_WS}/release-group/{mbid}?inc=genres&fmt=json"
             req = urllib.request.Request(url, headers={
                 "User-Agent": "MustHearAlbums/1.0 (https://github.com/musthear)",
                 "Accept": "application/json",
             })
-            with urllib.request.urlopen(req, timeout=15) as r:
+            with urllib.request.urlopen(req, timeout=300) as r:
                 data = json.loads(r.read())
             genres_raw = [
                 (g["name"].lower(), g.get("count", 1))

@@ -33,6 +33,7 @@ import json, re, sys, time, sqlite3, urllib.request, urllib.parse
 import os, tempfile
 from pathlib import Path
 from datetime import datetime
+MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 UA  = "MustHearAlbums/1.0 (https://github.com/musthear)"
 CAA = "https://coverartarchive.org/release-group"
@@ -277,12 +278,12 @@ def _mb_search(query: str) -> dict:
         else:
             q = query   # fallback: full-text search
 
-        url = (f"https://musicbrainz.org/ws/2/release-group"
+        url = (f"{MB_WS}/release-group"
                f"?query={urllib.parse.quote(q)}&limit=3&fmt=json")
         req = urllib.request.Request(url, headers={
             "User-Agent": UA, "Accept": "application/json"
         })
-        with urllib.request.urlopen(req, timeout=12) as r:
+        with urllib.request.urlopen(req, timeout=300) as r:
             data = json.loads(r.read())
 
         rgs = data.get("release-groups", [])

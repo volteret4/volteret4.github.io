@@ -11,6 +11,7 @@ from threading import Lock
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from urllib3.util.ssl_ import create_urllib3_context
+MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 MAIN_DB  = "db/must_hear.db"
 CACHE_DB = "db/lasfm_cache_rym_new_normalized.db"
@@ -85,16 +86,16 @@ def _mb_get(endpoint, params, proxy=None):
     proxies = {"http": proxy, "https": proxy} if proxy else None
     try:
         r = _session.get(
-            f"https://musicbrainz.org/ws/2/{endpoint}",
+            f"{MB_WS}/{endpoint}",
             headers=HEADERS, params={**params, "fmt": "json"},
-            timeout=20, proxies=proxies
+            timeout=300, proxies=proxies
         )
         if r.status_code == 429:
             time.sleep(5)
             r = _session.get(
-                f"https://musicbrainz.org/ws/2/{endpoint}",
+                f"{MB_WS}/{endpoint}",
                 headers=HEADERS, params={**params, "fmt": "json"},
-                timeout=20, proxies=proxies
+                timeout=300, proxies=proxies
             )
         return r.json() if r.status_code == 200 else None
     except Exception:

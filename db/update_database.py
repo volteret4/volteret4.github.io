@@ -24,6 +24,7 @@ from datetime import datetime
 from typing import List, Dict, Optional, Set, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 _ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.env')
 
@@ -301,10 +302,14 @@ class LastFMClient(ApiClient):
 
 class MusicBrainzClient(ApiClient):
     def __init__(self, proxy_manager=None, debug_mode=False):
-        super().__init__("https://musicbrainz.org/ws/2/", 1.1, proxy_manager, debug_mode)
+        super().__init__(MB_WS + "/", 1.1, proxy_manager, debug_mode)
         self.session.headers.update({
             'User-Agent': 'LastFM-Database-Updater/2.0 (contact@example.com)'
         })
+
+    def get(self, url, params=None, headers=None, timeout=300):
+        # mb_proxy: la petición puede esperar turno en la cola
+        return super().get(url, params, headers, timeout)
 
     def search_artist(self, name):
         for variant in TextNormalizer.generate_search_variants(name)[:2]:
