@@ -2,6 +2,8 @@
 
 Script Python que genera estadísticas HTML sobre coincidencias musicales entre varios usuarios de Last.fm.
 
+**[Instalación](#instalación)** · **[Uso](#uso)** · [Documentación](https://volteret4.github.io/docs/proyectos/volteret4-github-io/)
+
 ## 📋 Características
 
 - **Estadísticas periódicas automáticas:**
@@ -20,7 +22,7 @@ Script Python que genera estadísticas HTML sobre coincidencias musicales entre 
   - Destacar scrobbles de un usuario específico
   - Filtrar por período (semanal, mensual, anual)
 
-## 🚀 Instalación
+## Instalación
 
 ### 1. Requisitos previos
 
@@ -29,12 +31,11 @@ Script Python que genera estadísticas HTML sobre coincidencias musicales entre 
 - API Key de Last.fm (gratuita)
 - (Opcional) Token de Discogs para información de sellos
 
-### 2. Clonar o descargar los archivos
+### 2. Clonar el repositorio
 
 ```bash
-# Crear directorio del proyecto
-mkdir lastfm-stats
-cd lastfm-stats
+git clone --depth 1 https://github.com/volteret4/volteret4.github.io.git
+cd volteret4.github.io
 ```
 
 ### 3. Instalar dependencias
@@ -56,10 +57,7 @@ export DISCOGS_TOKEN="tu_token_discogs"  # Opcional
 #### Opción B: Archivo .env (recomendado)
 
 ```bash
-# Copiar el archivo de ejemplo
-cp .env.example .env
-
-# Editar con tus datos
+# Crear el archivo con tus datos
 nano .env  # o tu editor preferido
 ```
 
@@ -87,6 +85,22 @@ Solo si quieres información de sellos discográficos:
 1. Ve a: https://www.discogs.com/settings/developers
 2. Genera un nuevo token personal
 3. Copia el token
+
+## Uso
+
+**Versión pública:** <https://volteret4.github.io/>.
+
+Con la base de datos al día, genera las páginas en `docs/`:
+
+| Orden | Qué genera |
+|---|---|
+| `python3 db/update_database.py` | Descarga las escuchas nuevas |
+| `python3 html_temporal.py weekly` | Estadísticas de la semana (también `monthly` y `yearly`) |
+| `python3 html_usuarios.py` | Una página por usuario |
+| `python3 html_grupo.py` | Lo que tiene en común el grupo |
+| `python3 html_index.py` | La portada |
+
+Desde diciembre de 2026, la API de Last.fm solo deja leer con cuenta Pro.
 
 ## 🌐 Publicar en GitHub Pages
 
