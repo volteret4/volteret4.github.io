@@ -12,6 +12,7 @@ Límite de Deezer: 50 peticiones / 5 s → vamos a ~8/s con varios hilos.
 import json, re, threading, time, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+from db import base_propia
 from tools.singles.singles_database import _artist_match, artist_keys, title_keys
 
 SCHEMA = """
@@ -79,8 +80,21 @@ def _pick(results: list[dict], title: str, artist: str) -> dict | None:
     return best
 
 
+def _own_cover(title: str, artist: str) -> dict | None:
+    """La carátula que ya tenga otra base propia, con la forma de un resultado de Deezer."""
+    f = base_propia.cancion(artist, title)
+    cover = base_propia.enlace(f, "portada")
+    if not cover:
+        return None
+    dz = re.search(r"/track/(\d+)", base_propia.enlace(f, "deezer") or "")
+    return {"id": int(dz[1]) if dz else None, "album": {"cover_medium": cover, "title": None}}
+
+
 def find_cover(title: str, artist: str) -> dict | None:
     main_artist = _FEAT.sub("", artist).strip() or artist
+    own = _own_cover(title, artist) or _own_cover(title, main_artist)
+    if own:
+        return own
     main_title = title.split(" / ")[0].strip()
     for q in (f"{main_artist} {main_title}", f"{main_artist} {_PAREN.sub('', main_title)}"):
         hit = _pick(_search(q), title, artist)

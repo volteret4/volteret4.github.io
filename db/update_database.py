@@ -24,6 +24,10 @@ from datetime import datetime
 from typing import List, Dict, Optional, Set, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import base_propia  # noqa: E402  (bases propias por mb_proxy, antes que Discogs y MusicBrainz)
+
 MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 _ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.env')
@@ -1036,7 +1040,10 @@ class MultithreadedLastFMUpdater:
                 })
 
             # ── Discogs — imagen del artista ──────────────────────────────────
-            if discogs.token:
+            own_photo = base_propia.enlace(base_propia.artista(artist_name), 'foto')
+            if own_photo:
+                details['img_discogs'] = own_photo
+            elif discogs.token:
                 dr = discogs.search_artist(artist_name)
                 if dr and dr.get('results'):
                     res = dr['results'][0]
@@ -1076,8 +1083,32 @@ class MultithreadedLastFMUpdater:
                 if mbid:
                     details['mbid'] = mbid
 
+            # ── Bases propias: si ya tienen fecha, tipo y release group no se pregunta a MusicBrainz ──
+            own = base_propia.disco(artist_name, album_name)
+            own_complete = False
+            if own and not own.get('ambiguo'):
+                producers = [p.strip() for v in base_propia.enlaces(own, 'productores')[:1]
+                             for p in re.split(r'[;,]', v) if p.strip()]
+                own_details = {
+                    'mbid':               details.get('mbid') or next(iter(own.get('releases') or []), None),
+                    'release_group_mbid': own.get('release_group'),
+                    'album_type':         own.get('tipo'),
+                    'label':              own.get('sello'),
+                    'producers':          json.dumps(producers, ensure_ascii=False) if producers else None,
+                }
+                if not own.get('aproximada'):   # la fecha aproximada puede ser la de una reedición
+                    own_details.update(release_date=own.get('fecha'), year=own.get('year'))
+                details.update({k: v for k, v in own_details.items() if v})
+                if own.get('generos'):
+                    self.db.save_album_genres(
+                        album_id, [{'name': g, 'weight': 1.0} for g in own['generos']], 'bases_propias')
+                own_complete = all(own_details.get(k) for k in ('release_group_mbid', 'album_type')) \
+                    and bool(own_details.get('year'))
+
             mb_data = None
-            if details.get('mbid'):
+            if own_complete:
+                pass
+            elif details.get('mbid'):
                 mb_data = mb.get_release_by_mbid(details['mbid'])
             else:
                 sr = mb.search_release(artist_name, album_name, track_hint)
@@ -1119,7 +1150,7 @@ class MultithreadedLastFMUpdater:
                 if mb_genres:
                     self.db.save_album_genres(album_id, mb_genres, 'musicbrainz')
 
-            if discogs.token and (not details.get('year') or not details.get('producers')):
+            if discogs.token and not own_complete and (not details.get('year') or not details.get('producers')):
                 dr = discogs.search_release(artist_name, album_name)
                 if dr and dr.get('results'):
                     res = dr['results'][0]

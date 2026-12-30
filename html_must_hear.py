@@ -11,6 +11,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from html import unescape
 from pathlib import Path
 from datetime import datetime
+
+from db import base_propia  # lo que ya saben las bases propias (mb_proxy), antes de salir a Internet
+
 MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 # Reentrant lock for concurrent index writes (update_root_index / update_collection_group_index)
@@ -812,6 +815,10 @@ def fetch_youtube_ids(albums: list, cache_file: Path, force: bool = False) -> di
         if i % 25 == 0:
             print(f"    {i}/{len(missing)}...")
         q   = f"{album['artist']} {album['title']} full album"
+        own = base_propia.enlace(base_propia.disco(album["artist"], album["title"]), "youtube")
+        if own:
+            cached[album["mbid"]] = own
+            continue
         vid = _yt_search(q)
         if vid is None:
             # Transient error (timeout/network) — store "" so next run retries,
@@ -824,6 +831,7 @@ def fetch_youtube_ids(albums: list, cache_file: Path, force: bool = False) -> di
             yt_cache.write_text(json.dumps(cached, ensure_ascii=False, indent=2))
         time.sleep(0.5)
 
+    yt_cache.write_text(json.dumps(cached, ensure_ascii=False, indent=2))
     found = sum(1 for v in cached.values() if v)
     print(f"  💾 {yt_cache} ({found}/{len(cached)} encontrados)")
     return cached
@@ -2983,6 +2991,9 @@ def scaruffi_fetch_covers(albums_all: list, cache_dir: Path,
         title  = album["title"]
         mbid   = album.get("mbid", "")
         new_cover = ""
+
+        # ── Strategy 0: bases propias ──
+        new_cover = base_propia.enlace(base_propia.disco(artist, title), "portada") or ""
 
         # ── Strategy 1: Cover Art Archive (free, high-res) ──
         if mbid and not new_cover:
@@ -5290,6 +5301,7 @@ def mh_fetch_covers(mh_conn: sqlite3.Connection, albums: list,
     Busca portadas de mayor calidad para los álbumes de una colección.
 
     Estrategia por prioridad:
+      0. Bases propias (mb_proxy): portada que ya encontró otro proyecto
       1. front-250 en cover_url existente → reemplaza por front-500 (sin red)
       2. CAA: sigue redirect para obtener URL real de alta resolución (necesita mbid)
       3. Last.fm album.getInfo: extralarge/mega (~300-500 px)
@@ -5333,8 +5345,12 @@ def mh_fetch_covers(mh_conn: sqlite3.Connection, albums: list,
 
         new_cover = ""
 
+        # ── Bases propias (las de CAA no valen aquí: son justo las que se comprueban) ──
+        new_cover = next((u for u in base_propia.enlaces(base_propia.disco(artist, title), "portada")
+                          if "archive.org" not in u), "")
+
         # ── Estrategia 1: CAA redirect (res completa, verifica existencia) ────
-        if mbid:
+        if mbid and not new_cover:
             try:
                 req = urllib.request.Request(
                     f"{CAA_PREFIX}/{mbid}/front",
@@ -5952,6 +5968,21 @@ def mh_global_fetch_youtube(mh_conn: sqlite3.Connection,
     """, (cooldown_sec,)).fetchall()
     if not rows:
         print("✅ Sin álbumes pendientes de búsqueda YouTube")
+        return
+
+    # Primero lo que ya encontró otro proyecto propio
+    pendientes = []
+    for alb_id, artist, title in rows:
+        own = base_propia.enlace(base_propia.disco(artist, title), "youtube")
+        if own:
+            mh_conn.execute("UPDATE albums SET yt_id=?, last_updated=?, yt_searched_at=? WHERE id=?",
+                            (own, int(time.time()), int(time.time()), alb_id))
+        else:
+            pendientes.append((alb_id, artist, title))
+    mh_conn.commit()
+    print(f"📚 {len(rows) - len(pendientes)} vídeos de las bases propias")
+    rows = pendientes
+    if not rows:
         return
 
     n_proxies = len(proxies) if proxies else 1
